@@ -580,6 +580,14 @@ bootstrap、旧 setup/revoke 等路径，同时要求现有 local-proxy/OAuth、
 不启动时可设置 `SAIAI_SKIP_START=1`。一键 wrapper 只调用原生命令，避免额外的第二次
 服务重启。
 
+`init`/`init-codex --brief`（内核 AITP 0.1.7）只省略本次初始化及其触发的代理启动
+中的信息性输出（"configured …"、更新文件清单、"started or refreshed"、
+Status/Logs 提示等）；警告、错误、Codex daemon 升级提示与 Linux NSS 信任成功提示
+照常输出（帮助文本"只打印警告和错误"是简写），退出码不变。只有 `init`/`init-codex`
+把 `--brief` 解释为简略输出（`start --brief` 等服务命令拒绝该参数）。SAIAI 的一键
+wrapper 默认不传 `--brief`（只原样转发用户显式给出的参数），输出与此前一致；`start`/`restart` 等命令的输出（含测试脚本解析的
+"SAIAI LaunchAgent started." 等）不受影响。
+
 重复运行且本次未替换 CLI 二进制时，初始化会比较最终代理运行时配置（Gateway、Key、
 监听地址、CA 和 provider 路由）。若配置未变化、受管服务仍存活且当前 loopback
 监听可连接，则保留原进程，不中断已建立的代理连接；只继续更新 Claude/Codex 的用户
