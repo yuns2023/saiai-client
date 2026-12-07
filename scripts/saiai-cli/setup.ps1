@@ -383,6 +383,16 @@ function Invoke-SaiaiUninstall {
     }
 }
 
+# Invoke-Saiai's result. It sets $LASTEXITCODE to the exit code and returns
+# it only when it is not 0: typed as the site shows it (irm ... | iex;
+# Invoke-Saiai ...), a success leaves no stray "0" under the summary, while
+# exit (Invoke-Saiai ...) and the standalone run below still exit with it.
+function Complete-SaiaiCommand {
+    param([int]$ExitCode)
+    $global:LASTEXITCODE = $ExitCode
+    if ($ExitCode -ne 0) { return $ExitCode }
+}
+
 function Invoke-Saiai {
     param(
         [Parameter(ValueFromRemainingArguments = $true)]
@@ -415,15 +425,16 @@ function Invoke-Saiai {
         # Uninstall has no verbose mode (it always shows everything).
         if ([bool]$PSBoundParameters["Verbose"] -or $verboseArgument) {
             Write-Error $usage
-            return 2
+            return Complete-SaiaiCommand 2
         }
-        return Invoke-SaiaiUninstall -Arguments @($remaining | Select-Object -Skip 1)
+        $uninstallExitCode = Invoke-SaiaiUninstall -Arguments @($remaining | Select-Object -Skip 1)
+        return Complete-SaiaiCommand $uninstallExitCode
     }
     $verbose = $verbose -or $verboseArgument
     $provided = $remaining
     if ($provided.Count -lt 2) {
         Write-Error $usage
-        return 2
+        return Complete-SaiaiCommand 2
     }
     $quiet = -not $verbose
     $product = if ($provided[0] -eq "init-codex") { "codex" } else { "claude" }
@@ -536,7 +547,7 @@ function Invoke-Saiai {
                 Write-SaiaiSummary -Product $product -Command $saiaiCommand -NewTerminal:($saiaiCommand -ceq "saiai" -and [bool]$script:SaiaiStandalone -and [bool]$script:SaiaiPathAdded)
             }
         }
-        return $exitCode
+        return Complete-SaiaiCommand $exitCode
     }
     catch {
         if ($quiet) {
@@ -582,8 +593,9 @@ function Write-SaiaiSummary {
 
 if ($args.Count -gt 0) {
     $script:SaiaiStandalone = $true
+    # Invoke-Saiai returns only a non-zero exit code (nothing on success).
     $exitCode = Invoke-Saiai @args
-    if ($exitCode -ne 0) {
+    if ($exitCode) {
         exit $exitCode
     }
 }

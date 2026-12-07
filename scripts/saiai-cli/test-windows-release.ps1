@@ -104,9 +104,10 @@ try {
     $env:SAIAI_SKIP_START = "1"
 
     . $setupPowerShell
+    # Success returns nothing (no stray "0" when typed) and sets $LASTEXITCODE.
     $result = Invoke-Saiai "https://gateway.example.test" $testKey
-    Assert-Saiai ($result -is [int]) "PowerShell wrapper returned a non-scalar exit code"
-    Assert-Saiai ($result -eq 0) "PowerShell wrapper failed"
+    Assert-Saiai ($null -eq $result) "PowerShell wrapper returned output on success: $result"
+    Assert-Saiai ($LASTEXITCODE -eq 0) "PowerShell wrapper failed"
     $installed = Join-Path $install "saiai.exe"
     Assert-Saiai (Test-Path -LiteralPath $installed -PathType Leaf) "PowerShell wrapper did not install saiai.exe"
     Assert-Saiai ((Get-Sha256 $installed) -ceq (Get-Sha256 $binary)) "PowerShell wrapper changed the binary"
@@ -120,8 +121,8 @@ try {
     Assert-Saiai ([string]$settings.env.http_proxy -ceq $proxyUrl) "PowerShell wrapper did not apply the local proxy"
 
     $second = Invoke-Saiai "https://new-gateway.example.test" "TEST_ONLY_WINDOWS_REPLACEMENT_KEY"
-    Assert-Saiai ($second -is [int]) "Repeat PowerShell wrapper returned a non-scalar exit code"
-    Assert-Saiai ($second -eq 0) "Repeat PowerShell wrapper failed"
+    Assert-Saiai ($null -eq $second) "Repeat PowerShell wrapper returned output on success: $second"
+    Assert-Saiai ($LASTEXITCODE -eq 0) "Repeat PowerShell wrapper failed"
     $proxyConfig = Get-Content -LiteralPath (Join-Path $env:SAIAI_HOME "config.json") -Raw | ConvertFrom-Json
     Assert-Saiai ([string]$proxyConfig.base_url -ceq "https://new-gateway.example.test") "Repeat setup did not replace the gateway"
 
@@ -154,7 +155,7 @@ try {
     $childScript = @"
 . '$escapedSetup'
 `$result = Invoke-Saiai 'https://upgrade.example.test' 'TEST_ONLY_WINDOWS_UPGRADE_KEY'
-if (`$result -ne 0) { exit `$result }
+if (`$result) { exit `$result }
 exit 0
 "@
     $powerShellPath = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
@@ -174,8 +175,8 @@ exit 0
     & $installed stop *> $null
     Assert-Saiai ($LASTEXITCODE -eq 0) "Could not stop the proxy before Codex initialization"
     $codexInit = Invoke-Saiai init-codex "https://codex-gateway.example.test/v1" "TEST_ONLY_WINDOWS_CODEX_KEY"
-    Assert-Saiai ($codexInit -is [int]) "Codex PowerShell initialization returned a non-scalar exit code"
-    Assert-Saiai ($codexInit -eq 0) "Codex PowerShell initialization failed"
+    Assert-Saiai ($null -eq $codexInit) "Codex PowerShell initialization returned output on success: $codexInit"
+    Assert-Saiai ($LASTEXITCODE -eq 0) "Codex PowerShell initialization failed"
     $codexStatus = Invoke-SaiaiProcess -Path $installed -Arguments @("status")
     Assert-Saiai ($codexStatus.ExitCode -eq 0) "Codex-initialized client status failed: $($codexStatus.Output)"
     Assert-Saiai ($codexStatus.Output.Contains("service active: yes")) "Codex initialization did not start the background proxy: $($codexStatus.Output)"
@@ -191,9 +192,9 @@ exit 0
 `$ErrorActionPreference = 'Stop'
 . '$legacySetup'
 `$claudeResult = Invoke-Saiai 'https://powershell51-claude.example.test' 'TEST_ONLY_WINDOWS_PS51_CLAUDE_KEY WITH SPACE'
-if (`$claudeResult -ne 0) { exit `$claudeResult }
+if (`$claudeResult) { exit `$claudeResult }
 `$codexResult = Invoke-Saiai init-codex 'https://powershell51-codex.example.test/v1' 'TEST_ONLY_WINDOWS_PS51_CODEX_KEY WITH SPACE'
-if (`$codexResult -ne 0) { exit `$codexResult }
+if (`$codexResult) { exit `$codexResult }
 exit 0
 "@
     $legacy = Invoke-SaiaiProcess -Path $legacyPowerShell -Arguments @("-NoProfile", "-NonInteractive", "-Command", $legacyScript) -CaptureOutput $false -TimeoutMilliseconds 60000
