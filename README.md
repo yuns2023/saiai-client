@@ -48,9 +48,9 @@ Codex CLI，不提供 WebSocket 专用页签；即使旧页面仍传入 `--webso
 Claude Code 仍可使用带 Base URL/Key 的兼容初始化命令。
 
 命令默认只输出简短摘要（下载时一行 `Installing SAIAI <版本> ...`，结束时 `Done:` /
-`Next:` / `Check:` 三行）；警告和错误照常显示，失败时提示加 `--verbose` 重跑。在命令
-末尾加 `--verbose`（PowerShell 也可用 `-Verbose`）显示每一步和 `saiai init` 的完整
-输出。
+`Next:` / `Check:` 三行）；警告和错误照常显示，失败时提示如何查看每一步。在命令
+末尾加 `--verbose`（PowerShell 也可用 `-Verbose`），或设置环境变量
+`SAIAI_SETUP_VERBOSE=1`，显示每一步和 `saiai init` 的完整输出。
 
 wrapper 每次只下载很小的 `manifest.json`。如果本机二进制 SHA-256 已等于
 manifest 中的当前版本，就跳过二进制下载，但仍会重新应用配置。Windows

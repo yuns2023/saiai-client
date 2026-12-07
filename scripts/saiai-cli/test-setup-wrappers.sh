@@ -31,6 +31,15 @@ brief=0
 for argument in "$@"; do
   [ "${argument}" != --brief ] || brief=1
 done
+# Like saiai init: an option at the end without its value is an error.
+last=""
+for argument in "$@"; do
+  last="${argument}"
+done
+if [ "${last}" = --api-key ] || [ "${last}" = --base-url ]; then
+  printf 'Error: Missing value for %s\n' "${last}" >&2
+  exit 1
+fi
 [ "${brief}" = 1 ] || printf 'TEST_INFO_LINE configured\n'
 printf 'TEST_WARNING_LINE\n' >&2
 if [ "${SAIAI_TEST_EXIT:-0}" != 0 ]; then
@@ -478,12 +487,59 @@ test ! -e "${invoked}"
 
 # A trailing option without its value stays an error: --brief, added by the
 # wrapper, never follows the user's arguments.
-run_setup "https://gateway.example.test" --api-key
-mapfile -t dangling_invocation <"${invoked}"
-test "${dangling_invocation[*]:2}" = "init --brief https://gateway.example.test --api-key"
-run_setup init-codex "https://gateway.example.test/v1" --api-key
-mapfile -t dangling_invocation <"${invoked}"
-test "${dangling_invocation[*]:2}" = "init-codex --brief https://gateway.example.test/v1 --api-key"
+for form in init init-codex; do
+  if [ "${form}" = init ]; then
+    set +e; run_setup "https://gateway.example.test" --api-key; dangling_status=$?; set -e
+    expected_call="init --brief https://gateway.example.test --api-key"
+  else
+    set +e; run_setup init-codex "https://gateway.example.test/v1" --api-key; dangling_status=$?; set -e
+    expected_call="init-codex --brief https://gateway.example.test/v1 --api-key"
+  fi
+  test "${dangling_status}" -eq 1
+  mapfile -t dangling_invocation <"${invoked}"
+  test "${dangling_invocation[*]:2}" = "${expected_call}"
+  grep -Fxq 'Error: Missing value for --api-key' "${output}"
+  if grep -Fq 'Done:' "${output}"; then
+    echo "setup with a dangling --api-key printed the success summary" >&2
+    exit 1
+  fi
+done
+
+# The value after --api-key / --base-url is passed on as given, even when it
+# reads --verbose (and it does not turn on verbose output).
+run_setup --base-url "--verbose" --api-key "--verbose"
+mapfile -t role_invocation <"${invoked}"
+test "${#role_invocation[@]}" -eq 8
+test "${role_invocation[*]:2}" = "init --brief --base-url --verbose --api-key --verbose"
+grep -Fq 'Done:' "${output}"
+run_setup "https://gateway.example.test" --api-key "--verbose" --verbose
+mapfile -t role_invocation <"${invoked}"
+test "${role_invocation[*]:2}" = "init https://gateway.example.test --api-key --verbose"
+grep -Fxq 'TEST_INFO_LINE configured' "${output}"
+
+# SAIAI_SETUP_VERBOSE=1 is the same as --verbose.
+SAIAI_SETUP_VERBOSE=1 run_setup "https://gateway.example.test" "TEST_ONLY_KEY"
+mapfile -t env_invocation <"${invoked}"
+test "${env_invocation[*]:2}" = "init https://gateway.example.test TEST_ONLY_KEY"
+grep -Fxq 'Checking SAIAI client release metadata...' "${output}"
+
+# A failure before the release check (no temporary directory) also says how
+# to see every step.
+if TMPDIR="${temporary}/missing-tmp" run_setup "https://gateway.example.test" "TEST_ONLY_KEY"; then
+  echo "setup succeeded without a temporary directory" >&2
+  exit 1
+fi
+grep -Fq 'Run the same command with --verbose to see every step.' "${output}"
+test ! -e "${invoked}"
+
+# An older saiai first on PATH: the summary names the installed program by
+# its path.
+older_bin="${temporary}/older-bin"
+mkdir -p "${older_bin}"
+printf '#!/usr/bin/env bash\nexit 0\n' >"${older_bin}/saiai"
+chmod +x "${older_bin}/saiai"
+SAIAI_TEST_PATH="${older_bin}:${install_dir}:${fake_bin}:${PATH}" run_setup "https://gateway.example.test" "TEST_ONLY_KEY"
+grep -Fxq "Check: ${install_dir}/saiai doctor claude    Remove: ${install_dir}/saiai uninstall" "${output}"
 
 # --verbose is not an uninstall option: refused before anything runs.
 curl_before="$(wc -l <"${curl_log}")"

@@ -15,8 +15,9 @@ Usage:
 The wrapper checks the release manifest on every run. It downloads the binary
 only when the installed binary differs, then always applies the supplied config.
 Both Claude and Codex setup start or refresh the per-user local proxy service.
-Setup prints a short summary; --verbose shows every step and the full saiai
-init output. Warnings and errors are always shown.
+Setup prints a short summary; --verbose (or SAIAI_SETUP_VERBOSE=1) shows
+every step and the full saiai init output. Warnings and errors are always
+shown.
 
 Environment:
   SAIAI_DOWNLOAD_BASE  Flat manifest/asset base URL
@@ -299,15 +300,27 @@ EOF
   exit "${uninstall_status}"
 fi
 
-# --verbose may appear anywhere; it is the wrapper's own option and is not
-# passed on (saiai init rejects it). Without it, saiai init runs with --brief.
+# --verbose (or SAIAI_SETUP_VERBOSE=1) may appear anywhere; it is the
+# wrapper's own option and is not passed on (saiai init rejects it). The value
+# after --api-key or --base-url is always passed on as given, even when it is
+# --verbose. Without verbose output, saiai init runs with --brief.
 verbose=0
+if [ "${SAIAI_SETUP_VERBOSE:-}" = 1 ]; then
+  verbose=1
+fi
 arguments=()
+value_next=0
 for argument in "$@"; do
-  if [ "${argument}" = "--verbose" ]; then
+  if [ "${value_next}" = 1 ]; then
+    arguments+=("${argument}")
+    value_next=0
+  elif [ "${argument}" = "--verbose" ]; then
     verbose=1
   else
     arguments+=("${argument}")
+    case "${argument}" in
+      --api-key|--base-url) value_next=1 ;;
+    esac
   fi
 done
 set -- ${arguments[@]+"${arguments[@]}"}
@@ -332,6 +345,14 @@ if [ "$(uname -s)" = "Darwin" ] && [ "$(id -u 2>/dev/null || printf '%s' "${EUID
     "user signed in to the Mac desktop. Nothing was changed." >&2
   exit 1
 fi
+
+# The short output hides the steps; on a failure, say how to see them.
+failure_hint() {
+  if [ "$1" -ne 0 ] && [ "${verbose}" = 0 ]; then
+    echo "SAIAI setup failed (exit $1). Run the same command with --verbose to see every step." >&2
+  fi
+}
+trap 'failure_hint $?' EXIT
 
 if [ "$#" -eq 1 ] && [ "$1" = "init-codex" ]; then
   codex_mode=1
@@ -383,6 +404,7 @@ JS
   fi
   set -- init-codex "${base_url}" "${api_key}"
 elif [ "$#" -lt 2 ]; then
+  trap - EXIT
   usage
   exit 2
 fi
@@ -395,10 +417,7 @@ cleanup() {
   if [ -n "${staged_path}" ]; then
     rm -f -- "${staged_path}"
   fi
-  # The short output hides the steps; say how to see them.
-  if [ "${status}" -ne 0 ] && [ "${verbose}" = 0 ]; then
-    echo "SAIAI setup failed (exit ${status}). Run the same command with --verbose to see every step." >&2
-  fi
+  failure_hint "${status}"
 }
 trap cleanup EXIT
 
@@ -451,14 +470,17 @@ else
   detail "Installed SAIAI ${release_version} at ${install_path}."
 fi
 
-saiai_command=saiai
 case ":${PATH:-}:" in
   *":${INSTALL_DIR}:"*) ;;
-  *)
-    echo "Add ${INSTALL_DIR} to PATH when you want to run saiai directly." >&2
-    saiai_command="$(printf '%q' "${install_path}")"
-    ;;
+  *) echo "Add ${INSTALL_DIR} to PATH when you want to run saiai directly." >&2 ;;
 esac
+# The summary says plain saiai only when that runs the program just set up
+# (an older saiai may come first on PATH).
+saiai_command="$(printf '%q' "${install_path}")"
+resolved_saiai="$(command -v saiai 2>/dev/null || true)"
+if [ -n "${resolved_saiai}" ] && [ "${resolved_saiai}" -ef "${install_path}" ]; then
+  saiai_command=saiai
+fi
 
 # saiai init prints only warnings and errors with --brief; the summary below
 # replaces its step-by-step lines. Success is its exit status (set -e), never

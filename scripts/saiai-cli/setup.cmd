@@ -4,34 +4,33 @@ setlocal EnableExtensions DisableDelayedExpansion
 rem Install or reuse SAIAI, apply config, and start the Claude local proxy.
 if /I "%~1"=="uninstall" goto uninstall
 
-rem Setup prints a short summary; --verbose (any of the first nine arguments)
-rem shows every step and the full saiai init output. Warnings and errors always
-rem show. The option is the wrapper's own (saiai init rejects it): shift /N drops
-rem it from %%1..%%8, and the native call below then passes those eight on
-rem instead of %%*, which shift does not change. With --verbose at most nine
-rem arguments are accepted, so none is lost.
+rem A variable named ERRORLEVEL would hide the real exit code of the client.
+set "ERRORLEVEL="
+
+rem Setup prints a short summary; SAIAI_SETUP_VERBOSE=1 shows every step and the
+rem full saiai init output. Warnings and errors always show. The arguments are
+rem passed on to saiai exactly as given (%%*), never rebuilt: cmd would split an
+rem unquoted value at = , or ; when rebuilding. So a --verbose argument cannot be
+rem removed and is refused instead.
 set "VERBOSE=0"
-call :count_arguments %*
-if /I "%~1"=="--verbose" (shift /1 & set "VERBOSE=1" & goto arguments_ready)
-if /I "%~2"=="--verbose" (shift /2 & set "VERBOSE=1" & goto arguments_ready)
-if /I "%~3"=="--verbose" (shift /3 & set "VERBOSE=1" & goto arguments_ready)
-if /I "%~4"=="--verbose" (shift /4 & set "VERBOSE=1" & goto arguments_ready)
-if /I "%~5"=="--verbose" (shift /5 & set "VERBOSE=1" & goto arguments_ready)
-if /I "%~6"=="--verbose" (shift /6 & set "VERBOSE=1" & goto arguments_ready)
-if /I "%~7"=="--verbose" (shift /7 & set "VERBOSE=1" & goto arguments_ready)
-if /I "%~8"=="--verbose" (shift /8 & set "VERBOSE=1" & goto arguments_ready)
-rem shift /9 does not exist; %%9 is simply not passed on.
-if /I "%~9"=="--verbose" (set "VERBOSE=1" & goto arguments_ready)
-:arguments_ready
-if "%VERBOSE%"=="1" if %ARGUMENT_COUNT% GTR 9 goto usage
-rem Uninstall has no --verbose (it always shows everything).
-if /I "%~1"=="uninstall" goto usage
-rem Without --verbose, init-codex gets --brief after the user's arguments (%%*
-rem cannot take one after its first word): refuse a trailing option that would
-rem take it as its value.
+if "%SAIAI_SETUP_VERBOSE%"=="1" set "VERBOSE=1"
+if "%~2"=="" goto usage
+set "PRODUCT=claude"
+if /I "%~1"=="init-codex" set "PRODUCT=codex"
+rem Look at every argument (only to check it; %%* stays as given).
+set "LAST_ARGUMENT="
+:scan_arguments
+if [%1]==[] goto arguments_scanned
+if /I "%~1"=="--verbose" goto verbose_argument
+set "LAST_ARGUMENT=%~1"
+shift
+goto scan_arguments
+:arguments_scanned
+rem Without verbose output, init-codex gets --brief after the user's arguments
+rem (%%* cannot take one after its first word): refuse a trailing option that
+rem would take it as its value (exit 2).
 if /I "%LAST_ARGUMENT%"=="--api-key" goto usage
 if /I "%LAST_ARGUMENT%"=="--base-url" goto usage
-if "%~2"=="" goto usage
 
 set "ARCH=%PROCESSOR_ARCHITECTURE%"
 if /I "%ARCH%"=="X86" if not "%PROCESSOR_ARCHITEW6432%"=="" set "ARCH=%PROCESSOR_ARCHITEW6432%"
@@ -41,7 +40,7 @@ if /I "%ARCH%"=="ARM64" set "ASSET=saiai-windows-aarch64.exe"
 if /I "%ARCH%"=="AARCH64" set "ASSET=saiai-windows-aarch64.exe"
 if not defined ASSET (
   echo Unsupported Windows architecture: %ARCH% 1>&2
-  exit /b 1
+  goto failed_early
 )
 
 if not "%SAIAI_DOWNLOAD_BASE%"=="" (
@@ -59,7 +58,7 @@ if not "%SAIAI_INSTALL_DIR%"=="" (
   set "INSTALL_DIR=%USERPROFILE%\AppData\Local\SAIAI\bin"
 ) else (
   echo Cannot resolve the per-user install directory. Set SAIAI_INSTALL_DIR. 1>&2
-  exit /b 1
+  goto failed_early
 )
 
 set "TEMP_ROOT=%TEMP%\saiai-install-%RANDOM%%RANDOM%"
@@ -142,9 +141,7 @@ set "SAIAI_BINARY_UPDATED=1"
 :configure
 rem saiai init prints only warnings and errors with --brief; the summary below
 rem replaces its step-by-step lines. Success is its exit code, never its output.
-rem Without --verbose the arguments pass on unchanged as %%*.
-set "PRODUCT=claude"
-if /I "%~1"=="init-codex" set "PRODUCT=codex"
+rem The arguments always pass on unchanged as %%*.
 if "%VERBOSE%"=="1" goto configure_verbose
 if "%PRODUCT%"=="codex" goto configure_codex
 "%INSTALL_PATH%" init --brief %*
@@ -158,12 +155,12 @@ goto configured
 
 :configure_verbose
 if "%PRODUCT%"=="codex" goto configure_codex_verbose
-"%INSTALL_PATH%" init %1 %2 %3 %4 %5 %6 %7 %8
+"%INSTALL_PATH%" init %*
 set "SAIAI_EXIT=%ERRORLEVEL%"
 goto configured
 
 :configure_codex_verbose
-"%INSTALL_PATH%" %1 %2 %3 %4 %5 %6 %7 %8
+"%INSTALL_PATH%" %*
 set "SAIAI_EXIT=%ERRORLEVEL%"
 
 :configured
@@ -199,24 +196,23 @@ echo Check: %SAIAI_COMMAND% doctor codex    Remove: %SAIAI_COMMAND% uninstall
 exit /b 0
 
 :native_failed
-echo SAIAI setup failed (saiai exited with %SAIAI_EXIT%). Run the same command with --verbose to see every step. 1>&2
+echo SAIAI setup failed (saiai exited with %SAIAI_EXIT%). To see every step, run set SAIAI_SETUP_VERBOSE=1 and then the same command again. 1>&2
 exit /b %SAIAI_EXIT%
 
-rem Sets ARGUMENT_COUNT and LAST_ARGUMENT (the last argument, unquoted).
-:count_arguments
-set "ARGUMENT_COUNT=0"
-set "LAST_ARGUMENT="
-:count_arguments_next
-if [%1]==[] goto :eof
-set /a ARGUMENT_COUNT+=1
-set "LAST_ARGUMENT=%~1"
-shift
-goto count_arguments_next
+:verbose_argument
+echo setup.cmd takes no --verbose argument: its arguments go to saiai unchanged. 1>&2
+echo To see every step, run set SAIAI_SETUP_VERBOSE=1 and then the same command again. 1>&2
+goto usage
+
+:failed_early
+if not "%VERBOSE%"=="1" echo To see every step, run set SAIAI_SETUP_VERBOSE=1 and then the same command again. 1>&2
+exit /b 1
 
 :usage
-echo Usage: setup.cmd ^<base_url^> ^<api_key^> [--verbose] 1>&2
-echo    or: setup.cmd init-codex ^<base_url^> ^<api_key^> [--websockets] [--verbose] 1>&2
+echo Usage: setup.cmd ^<base_url^> ^<api_key^> 1>&2
+echo    or: setup.cmd init-codex ^<base_url^> ^<api_key^> [--websockets] 1>&2
 echo    or: setup.cmd uninstall [--yes] [--dry-run] [--forget-unknown-environments] 1>&2
+echo Every step is shown with SAIAI_SETUP_VERBOSE=1 set. 1>&2
 exit /b 2
 
 rem The installed client is the only uninstall executor.
@@ -243,5 +239,5 @@ exit /b 1
 del /F /Q "%STAGED_PATH%" >nul 2>nul
 rd /s /q "%TEMP_ROOT%" >nul 2>nul
 echo SAIAI setup failed. 1>&2
-if not "%VERBOSE%"=="1" echo Run the same command with --verbose to see every step. 1>&2
+if not "%VERBOSE%"=="1" echo To see every step, run set SAIAI_SETUP_VERBOSE=1 and then the same command again. 1>&2
 exit /b 1

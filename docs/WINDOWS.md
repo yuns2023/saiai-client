@@ -21,8 +21,9 @@ ARM64 资产，验证 manifest、size 和 SHA-256。默认安装位置是
 该命令安装、初始化并启动本地代理。相同版本再次执行时只获取 manifest，跳过
 二进制下载，然后替换 Base URL/Key 并刷新代理。发现新版本时，安装器会先
 下载并验证新二进制，再停止正在运行的旧代理、替换文件并启动新版本。
-默认只输出简短摘要和警告/错误；在命令末尾加 `--verbose`（或 `-Verbose`）显示
-每一步和 `saiai init` 的完整输出。
+默认只输出简短摘要和警告/错误；在命令末尾加 `--verbose`（或 `-Verbose`），或设置
+`$env:SAIAI_SETUP_VERBOSE = "1"`，显示每一步和 `saiai init` 的完整输出（`setup.cmd`
+只认这个环境变量：先 `set SAIAI_SETUP_VERBOSE=1`）。
 
 配置完成后直接运行 `claude` 或使用 VSCode Claude Code。常用管理命令：
 

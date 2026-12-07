@@ -53,7 +53,7 @@ exit /b 0
         $script = @"
 `$ErrorActionPreference = 'Stop'
 . '$escapedWrapper'
-function Add-SaiaiPath { param([string]`$Directory) }
+function Add-SaiaiPath { param([string]`$Directory) `$env:Path = "`$Directory;`$env:Path" }
 function Invoke-SaiaiNative {
     param([string]`$Path, [string[]]`$Arguments)
     [IO.File]::WriteAllLines(`$env:SAIAI_WRAPPER_CALLS, [string[]]`$Arguments)
@@ -163,7 +163,7 @@ $Body
 
     # Run as its own process (-File) with the install directory new on PATH:
     # the console that started it finds saiai only in a new terminal.
-    $standalone = Invoke-WrapperChild "function Add-SaiaiPath { param([string]`$Directory) `$script:SaiaiPathAdded = `$true }`r`n`$script:SaiaiStandalone = `$true`r`nexit (Invoke-Saiai 'https://gateway.example.test' 'TEST_ONLY_KEY')" $notStarted
+    $standalone = Invoke-WrapperChild "function Add-SaiaiPath { param([string]`$Directory) `$env:Path = `"`$Directory;`$env:Path`"; `$script:SaiaiPathAdded = `$true }`r`n`$script:SaiaiStandalone = `$true`r`nexit (Invoke-Saiai 'https://gateway.example.test' 'TEST_ONLY_KEY')" $notStarted
     Assert-Lines (Get-Lines $standalone.Output) @(
         'NATIVE_INFO_LINE',
         'Done: Claude Code is set up for the SAIAI local proxy; setup did not start it.',
@@ -181,12 +181,42 @@ $Body
     $failedVerbose = Invoke-WrapperChild "exit (Invoke-Saiai 'https://gateway.example.test' 'TEST_ONLY_KEY' --verbose)" $failing
     if ($failedVerbose.ExitCode -ne 7 -or $failedVerbose.Error.Contains('SAIAI setup failed')) { throw "failed --verbose setup output differs: $($failedVerbose.Error)" }
 
-    # Usage errors return 2 (no exception), --verbose uninstall included,
-    # before anything is downloaded or run.
+    # Usage errors fail (Write-Error under Stop, as before: exit 1), with
+    # -Verbose / --verbose and uninstall included, before anything is
+    # downloaded or run.
     if (Test-Path $calls) { Remove-Item $calls }
-    foreach ($form in @("Invoke-Saiai 'https://gateway.example.test'", "Invoke-Saiai '--verbose' uninstall --yes")) {
+    foreach ($form in @("Invoke-Saiai 'https://gateway.example.test'", "Invoke-Saiai '--verbose' uninstall --yes", "Invoke-Saiai -Verbose uninstall --dry-run")) {
         $usage = Invoke-WrapperChild "exit ($form)" $setupEnvironment
-        if ($usage.ExitCode -ne 2 -or -not $usage.Error.Contains('Usage: Invoke-Saiai') -or (Test-Path $calls)) { throw "$form usage differs: $($usage.ExitCode) $($usage.Output) $($usage.Error)" }
+        if ($usage.ExitCode -eq 0 -or -not $usage.Error.Contains('Usage: Invoke-Saiai') -or (Test-Path $calls)) { throw "$form usage differs: $($usage.ExitCode) $($usage.Output) $($usage.Error)" }
+    }
+
+    # The value after --api-key / --base-url is passed on as given, even when
+    # it reads --verbose (and it does not turn on verbose output).
+    $role = Invoke-WrapperChild "exit (Invoke-Saiai --base-url '--verbose' --api-key '--verbose')" $setupEnvironment
+    Assert-Lines (Get-Lines ([IO.File]::ReadAllText($calls))) @('init', '--brief', '--base-url', '--verbose', '--api-key', '--verbose') 'option values were not passed on as given'
+    if (-not $role.Output.Contains('Done:')) { throw "option value --verbose turned on verbose output: $($role.Output)" }
+
+    # SAIAI_SETUP_VERBOSE=1 is the same as --verbose.
+    $environmentVerbose = $setupEnvironment.Clone()
+    $environmentVerbose.SAIAI_SETUP_VERBOSE = '1'
+    $byEnvironment = Invoke-WrapperChild "exit (Invoke-Saiai 'https://gateway.example.test' 'TEST_ONLY_KEY')" $environmentVerbose
+    Assert-Lines (Get-Lines ([IO.File]::ReadAllText($calls))) @('init', 'https://gateway.example.test', 'TEST_ONLY_KEY') 'SAIAI_SETUP_VERBOSE=1 passed --brief'
+    if (-not $byEnvironment.Output.Contains('Checking SAIAI client release metadata...') -or $byEnvironment.Output.Contains('Done:')) { throw "SAIAI_SETUP_VERBOSE=1 output differs: $($byEnvironment.Output)" }
+
+    # saiai not found on PATH (or another one first): the summary names the
+    # installed program by its path.
+    $byPath = Invoke-WrapperChild "function Add-SaiaiPath { param([string]`$Directory) }`r`nexit (Invoke-Saiai 'https://gateway.example.test' 'TEST_ONLY_KEY')" $setupEnvironment
+    $installedPath = Join-Path $setupEnvironment.SAIAI_INSTALL_DIR 'saiai.exe'
+    if (-not $byPath.Output.Contains("Check: & '$installedPath' doctor claude    Remove: & '$installedPath' uninstall")) { throw "summary without saiai on PATH differs: $($byPath.Output)" }
+
+    # A failure before the release check (unsupported architecture) also says
+    # how to see every step.
+    $otherMachine = $setupEnvironment.Clone()
+    $otherMachine.PROCESSOR_ARCHITECTURE = 'TEST_ONLY_ARCH'
+    $otherMachine.PROCESSOR_ARCHITEW6432 = ''
+    $unsupported = Invoke-WrapperChild "exit (Invoke-Saiai 'https://gateway.example.test' 'TEST_ONLY_KEY')" $otherMachine
+    if ($unsupported.ExitCode -eq 0 -or -not $unsupported.Error.Contains('Unsupported Windows architecture') -or -not $unsupported.Error.Contains('Run the same command with --verbose to see every step.')) {
+        throw "unsupported architecture output differs: $($unsupported.Output) $($unsupported.Error)"
     }
 
     # A failed download: the error and the hint.

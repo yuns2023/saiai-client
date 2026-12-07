@@ -390,41 +390,55 @@ function Invoke-Saiai {
     )
 
     $provided = @($Arguments)
-    if ($provided.Count -ge 1 -and $provided[0] -ceq "uninstall") {
-        return Invoke-SaiaiUninstall -Arguments @($provided | Select-Object -Skip 1)
-    }
-    # Setup prints a short summary; --verbose (or -Verbose) shows every step
-    # and the full saiai init output. Warnings and errors always show. The
-    # option is the wrapper's own: saiai init rejects it, so it is not passed on.
-    $verbose = [bool]$PSBoundParameters["Verbose"]
+    # Setup prints a short summary; --verbose, -Verbose or SAIAI_SETUP_VERBOSE=1
+    # shows every step and the full saiai init output. Warnings and errors
+    # always show. Invoke-Saiai is an advanced function ([Parameter()]), so
+    # -Verbose arrives as the common parameter, not in $Arguments. The option is
+    # the wrapper's own (saiai init rejects it) and is not passed on; the value
+    # after --api-key or --base-url is always passed on as given.
+    $verbose = [bool]$PSBoundParameters["Verbose"] -or ([string]$env:SAIAI_SETUP_VERBOSE -ceq "1")
     # -Verbose would also make cmdlets such as New-Item print their own lines.
     $VerbosePreference = "SilentlyContinue"
+    $verboseArgument = $false
     $remaining = @()
+    $valueNext = $false
     foreach ($argument in $provided) {
-        if ($argument -ieq "--verbose" -or $argument -ieq "-Verbose") { $verbose = $true }
-        else { $remaining += $argument }
+        if ($valueNext) { $remaining += $argument; $valueNext = $false }
+        elseif ($argument -ieq "--verbose" -or $argument -ieq "-Verbose") { $verboseArgument = $true }
+        else {
+            $remaining += $argument
+            $valueNext = ($argument -ieq "--api-key" -or $argument -ieq "--base-url")
+        }
     }
+    $usage = "Usage: Invoke-Saiai <base_url> <api_key> [--verbose] OR Invoke-Saiai init-codex <base_url> <api_key> [--websockets] [--verbose] OR Invoke-Saiai uninstall [--yes] [--dry-run] [--forget-unknown-environments]"
+    if ($remaining.Count -ge 1 -and $remaining[0] -ceq "uninstall") {
+        # Uninstall has no verbose mode (it always shows everything).
+        if ([bool]$PSBoundParameters["Verbose"] -or $verboseArgument) {
+            Write-Error $usage
+            return 2
+        }
+        return Invoke-SaiaiUninstall -Arguments @($remaining | Select-Object -Skip 1)
+    }
+    $verbose = $verbose -or $verboseArgument
     $provided = $remaining
-    # Uninstall has no --verbose (it always shows everything). A usage error
-    # returns 2 like the uninstall one: Write-Error would throw here.
-    if ($provided.Count -lt 2 -or $provided[0] -ceq "uninstall") {
-        [Console]::Error.WriteLine("Usage: Invoke-Saiai <base_url> <api_key> [--verbose] OR Invoke-Saiai init-codex <base_url> <api_key> [--websockets] [--verbose] OR Invoke-Saiai uninstall [--yes] [--dry-run] [--forget-unknown-environments]")
+    if ($provided.Count -lt 2) {
+        Write-Error $usage
         return 2
     }
     $quiet = -not $verbose
     $product = if ($provided[0] -eq "init-codex") { "codex" } else { "claude" }
-
-    $asset = Get-SaiaiAssetName
-    $downloadBase = Get-SaiaiDownloadBase
-    $installPath = Get-SaiaiInstallPath
-    $installDirectory = Split-Path -Parent $installPath
-    $backupPath = Join-Path $installDirectory "saiai-previous.exe"
     $temporary = Join-Path ([System.IO.Path]::GetTempPath()) ("saiai-install-" + [guid]::NewGuid().ToString("N"))
-    $null = New-Item -ItemType Directory -Path $temporary -Force
-    $manifestPath = Join-Path $temporary "manifest.json"
-    $candidatePath = Join-Path $temporary "saiai.exe"
 
     try {
+        $asset = Get-SaiaiAssetName
+        $downloadBase = Get-SaiaiDownloadBase
+        $installPath = Get-SaiaiInstallPath
+        $installDirectory = Split-Path -Parent $installPath
+        $backupPath = Join-Path $installDirectory "saiai-previous.exe"
+        $null = New-Item -ItemType Directory -Path $temporary -Force
+        $manifestPath = Join-Path $temporary "manifest.json"
+        $candidatePath = Join-Path $temporary "saiai.exe"
+
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         $progressBefore = $ProgressPreference
         $ProgressPreference = "SilentlyContinue"
@@ -483,6 +497,13 @@ function Invoke-Saiai {
 
         $script:SaiaiPathAdded = $false
         Add-SaiaiPath -Directory $installDirectory
+        # The summary says plain saiai only when that runs the program just set
+        # up (an older saiai may come first on PATH).
+        $resolved = Get-Command saiai -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        $saiaiCommand = "& '" + $installPath.Replace("'", "''") + "'"
+        if ($null -ne $resolved -and [string]::Equals([IO.Path]::GetFullPath([string]$resolved.Source), $installPath, [StringComparison]::OrdinalIgnoreCase)) {
+            $saiaiCommand = "saiai"
+        }
         $previousBinaryUpdated = $env:SAIAI_BINARY_UPDATED
         $env:SAIAI_BINARY_UPDATED = if ($binaryUpdated) { "1" } else { "0" }
         # Keep the native client's human-readable stdout visible without
@@ -512,7 +533,7 @@ function Invoke-Saiai {
                 [Console]::Error.WriteLine("SAIAI setup failed (saiai exited with $exitCode). Run the same command with --verbose to see every step.")
             }
             else {
-                Write-SaiaiSummary -Product $product -NewTerminal:([bool]$script:SaiaiStandalone -and [bool]$script:SaiaiPathAdded)
+                Write-SaiaiSummary -Product $product -Command $saiaiCommand -NewTerminal:($saiaiCommand -ceq "saiai" -and [bool]$script:SaiaiStandalone -and [bool]$script:SaiaiPathAdded)
             }
         }
         return $exitCode
@@ -531,11 +552,12 @@ function Invoke-Saiai {
 # The short summary after a successful setup. SAIAI_SKIP_START=1 (and only
 # that value) makes saiai init skip the start. Setup has put the install
 # directory on PATH, for this session as well.
+# -Command: how to run the installed saiai (plain saiai, or its path).
 # -NewTerminal: this script ran as its own process (powershell -File) and
 # put the install directory on PATH just now; the console that started it
 # finds saiai only in a new terminal. (Piped into iex, this session has it.)
 function Write-SaiaiSummary {
-    param([ValidateSet("claude", "codex")][string]$Product, [switch]$NewTerminal)
+    param([ValidateSet("claude", "codex")][string]$Product, [string]$Command = "saiai", [switch]$NewTerminal)
 
     $later = if ($NewTerminal) { "  (in a new terminal)" } else { "" }
     $skipped = [string]$env:SAIAI_SKIP_START -ceq "1"
@@ -543,19 +565,19 @@ function Write-SaiaiSummary {
         if ($skipped) { Write-Host "Done: Codex is set up for the SAIAI local proxy; setup did not start it." }
         else { Write-Host "Done: Codex is set up for the SAIAI local proxy." }
         # `saiai codex` starts the proxy when it is not running.
-        Write-Host "Next: run saiai codex$later"
-        Write-Host "Check: saiai doctor codex    Remove: saiai uninstall$later"
+        Write-Host "Next: run $Command codex$later"
+        Write-Host "Check: $Command doctor codex    Remove: $Command uninstall$later"
         return
     }
     if ($skipped) {
         Write-Host "Done: Claude Code is set up for the SAIAI local proxy; setup did not start it."
-        Write-Host "Next: saiai --environment claude start, then run claude$later"
+        Write-Host "Next: $Command --environment claude start, then run claude$later"
     }
     else {
         Write-Host "Done: Claude Code now goes through the SAIAI local proxy."
         Write-Host "Next: run claude"
     }
-    Write-Host "Check: saiai doctor claude    Remove: saiai uninstall$later"
+    Write-Host "Check: $Command doctor claude    Remove: $Command uninstall$later"
 }
 
 if ($args.Count -gt 0) {

@@ -231,11 +231,48 @@ exit 0
     $cmdShort = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, "https://output.example.test", "TEST_ONLY_WINDOWS_OUTPUT_KEY") -TimeoutMilliseconds 60000
     Assert-Saiai ($cmdShort.ExitCode -eq 0) "CMD wrapper failed: $($cmdShort.Output)"
     Assert-Saiai ($cmdShort.Output.Contains("Done: Claude Code is set up for the SAIAI local proxy; setup did not start it.") -and -not $cmdShort.Output.Contains("configured Claude Code for local proxy mode")) "Short CMD wrapper output differs: $($cmdShort.Output)"
-    $cmdVerbose = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, "https://output.example.test", "TEST_ONLY_WINDOWS_OUTPUT_KEY", "--verbose") -TimeoutMilliseconds 60000
-    Assert-Saiai ($cmdVerbose.ExitCode -eq 0) "CMD wrapper --verbose failed: $($cmdVerbose.Output)"
-    Assert-Saiai ($cmdVerbose.Output.Contains("binary download skipped") -and $cmdVerbose.Output.Contains("configured Claude Code for local proxy mode") -and -not $cmdVerbose.Output.Contains("Done:")) "CMD wrapper --verbose output differs: $($cmdVerbose.Output)"
-    $cmdFailed = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, "ftp://output.example.test", "TEST_ONLY_WINDOWS_OUTPUT_KEY") -TimeoutMilliseconds 60000
-    Assert-Saiai ($cmdFailed.ExitCode -eq 1 -and $cmdFailed.Output.Contains("The base URL scheme must be http or https") -and $cmdFailed.Output.Contains("SAIAI setup failed (saiai exited with 1). Run the same command with --verbose") -and -not $cmdFailed.Output.Contains("Done:")) "Failed CMD wrapper output differs: $($cmdFailed.Output)"
+    # setup.cmd passes its arguments on exactly as given: a Key with = and ,
+    # (which cmd would split if it rebuilt the arguments) arrives whole.
+    $cmdKey = "TEST_ONLY_WINDOWS_CMD_KEY==,x"
+    $cmdWhole = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, "https://output.example.test", $cmdKey) -TimeoutMilliseconds 60000
+    Assert-Saiai ($cmdWhole.ExitCode -eq 0) "CMD wrapper with = and , in the Key failed: $($cmdWhole.Output)"
+    $cmdConfig = Get-Content -LiteralPath (Join-Path $env:SAIAI_HOME "config.json") -Raw | ConvertFrom-Json
+    Assert-Saiai ([string]$cmdConfig.api_key -ceq $cmdKey) "CMD wrapper changed the Key: $([string]$cmdConfig.api_key)"
+    # Verbose output: SAIAI_SETUP_VERBOSE=1; a --verbose argument is refused.
+    $env:SAIAI_SETUP_VERBOSE = "1"
+    try {
+        $cmdVerbose = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, "https://output.example.test", "TEST_ONLY_WINDOWS_OUTPUT_KEY") -TimeoutMilliseconds 60000
+    }
+    finally {
+        Remove-Item Env:SAIAI_SETUP_VERBOSE
+    }
+    Assert-Saiai ($cmdVerbose.ExitCode -eq 0) "CMD wrapper with SAIAI_SETUP_VERBOSE=1 failed: $($cmdVerbose.Output)"
+    Assert-Saiai ($cmdVerbose.Output.Contains("binary download skipped") -and $cmdVerbose.Output.Contains("configured Claude Code for local proxy mode") -and -not $cmdVerbose.Output.Contains("Done:")) "CMD wrapper verbose output differs: $($cmdVerbose.Output)"
+    $cmdVerboseArgument = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, "https://output.example.test", "TEST_ONLY_WINDOWS_OUTPUT_KEY", "--verbose") -TimeoutMilliseconds 60000
+    Assert-Saiai ($cmdVerboseArgument.ExitCode -eq 2 -and $cmdVerboseArgument.Output.Contains("set SAIAI_SETUP_VERBOSE=1")) "CMD wrapper did not refuse --verbose: $($cmdVerboseArgument.Output)"
+    # A failing client, also with a plain ERRORLEVEL variable in the caller's
+    # environment (it must not hide the client's exit code).
+    foreach ($inherited in @($null, "0")) {
+        $env:ERRORLEVEL = $inherited
+        try {
+            $cmdFailed = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, "ftp://output.example.test", "TEST_ONLY_WINDOWS_OUTPUT_KEY") -TimeoutMilliseconds 60000
+        }
+        finally {
+            $env:ERRORLEVEL = $null
+        }
+        Assert-Saiai ($cmdFailed.ExitCode -eq 1 -and $cmdFailed.Output.Contains("The base URL scheme must be http or https") -and $cmdFailed.Output.Contains("SAIAI setup failed (saiai exited with 1).") -and -not $cmdFailed.Output.Contains("Done:")) "Failed CMD wrapper output differs (ERRORLEVEL=$inherited): $($cmdFailed.Output)"
+    }
+    # A first install through setup.cmd: download, size and SHA-256 check.
+    $cmdInstall = Join-Path $temporary "cmd-install"
+    $env:SAIAI_INSTALL_DIR = $cmdInstall
+    try {
+        $cmdFirst = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, "https://output.example.test", "TEST_ONLY_WINDOWS_OUTPUT_KEY") -TimeoutMilliseconds 60000
+    }
+    finally {
+        $env:SAIAI_INSTALL_DIR = $install
+    }
+    Assert-Saiai ($cmdFirst.ExitCode -eq 0 -and $cmdFirst.Output.Contains("Installing SAIAI ") -and $cmdFirst.Output.Contains("Done:")) "CMD wrapper first install failed: $($cmdFirst.Output)"
+    Assert-Saiai ((Get-Sha256 (Join-Path $cmdInstall "saiai.exe")) -ceq (Get-Sha256 $binary)) "CMD wrapper first install changed the binary"
 }
 finally {
     $installedForCleanup = Join-Path $install "saiai.exe"
