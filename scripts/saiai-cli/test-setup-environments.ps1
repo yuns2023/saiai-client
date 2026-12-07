@@ -161,6 +161,17 @@ $Body
         'Check: saiai doctor claude    Remove: saiai uninstall'
     ) 'unexpected SAIAI_SKIP_START=1 setup output'
 
+    # Typed as the site shows it (irm ... | iex; Invoke-Saiai ...): nothing
+    # under the summary (no stray "0"); $LASTEXITCODE carries the exit code.
+    $typed = Invoke-WrapperChild "Invoke-Saiai 'https://gateway.example.test' 'TEST_ONLY_KEY'`r`nexit `$LASTEXITCODE" $notStarted
+    if ($typed.ExitCode -ne 0 -or $typed.Error) { throw "typed setup failed: $($typed.Output) $($typed.Error)" }
+    Assert-Lines (Get-Lines $typed.Output) @(
+        'NATIVE_INFO_LINE',
+        'Done: Claude Code is set up for the SAIAI local proxy; setup did not start it.',
+        'Next: saiai --environment claude start, then run claude',
+        'Check: saiai doctor claude    Remove: saiai uninstall'
+    ) 'typed setup printed more than the summary'
+
     # Run as its own process (-File) with the install directory new on PATH:
     # the console that started it finds saiai only in a new terminal.
     $standalone = Invoke-WrapperChild "function Add-SaiaiPath { param([string]`$Directory) `$env:Path = `"`$Directory;`$env:Path`"; `$script:SaiaiPathAdded = `$true }`r`n`$script:SaiaiStandalone = `$true`r`nexit (Invoke-Saiai 'https://gateway.example.test' 'TEST_ONLY_KEY')" $notStarted
@@ -178,6 +189,8 @@ $Body
     if ($failed.ExitCode -ne 7 -or $failed.Output.Contains('Done:') -or -not $failed.Error.Contains('SAIAI setup failed (saiai exited with 7). Run the same command with --verbose to see every step.')) {
         throw "failed default setup output differs: $($failed.Output) $($failed.Error)"
     }
+    $failedTyped = Invoke-WrapperChild "Invoke-Saiai 'https://gateway.example.test' 'TEST_ONLY_KEY'`r`nexit `$LASTEXITCODE" $failing
+    if ($failedTyped.ExitCode -ne 7 -or $failedTyped.Output.Contains('Done:')) { throw "failed typed setup lost its exit code: $($failedTyped.ExitCode) $($failedTyped.Output)" }
     $failedVerbose = Invoke-WrapperChild "exit (Invoke-Saiai 'https://gateway.example.test' 'TEST_ONLY_KEY' --verbose)" $failing
     if ($failedVerbose.ExitCode -ne 7 -or $failedVerbose.Error.Contains('SAIAI setup failed')) { throw "failed --verbose setup output differs: $($failedVerbose.Error)" }
 
