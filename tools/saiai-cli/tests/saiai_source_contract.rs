@@ -987,10 +987,17 @@ fn has_metavariable(stream: proc_macro2::TokenStream) -> bool {
 /// take apart the tokens it is given and rebuild them (keep a checked
 /// `include_str!` name, swap its argument), which no token scan can follow;
 /// a new macro is reviewed and registered here instead.
-const KERNEL_MACROS: &[(&str, &str)] = &[(
-    "eprintln",
-    "{ ($($arg:tt)*) => { ::std::eprintln!(\"[{}] {}\", chrono::Utc::now().to_rfc3339(), format_args!($($arg)*)); }; }",
-)];
+const KERNEL_MACROS: &[(&str, &str)] = &[
+    (
+        "eprintln",
+        "{ ($($arg:tt)*) => { ::std::eprintln!(\"[{}] {}\", chrono::Utc::now().to_rfc3339(), format_args!($($arg)*)); }; }",
+    ),
+    // AITP #15: `println!` unless `init`/`init-codex --brief` is in effect.
+    (
+        "say",
+        "{ ($($arg:tt)*) => { if !crate::brief_output() { println!($($arg)*); } }; }",
+    ),
+];
 
 fn token_references(tokens: &[proc_macro2::TokenTree], found: &mut Vec<Result<String, String>>) {
     use proc_macro2::Delimiter::Bracket;
