@@ -2,6 +2,9 @@
 # per-user local proxy service for the Claude setup path.
 
 $ErrorActionPreference = "Stop"
+# Set below when this script runs as its own process with arguments; set
+# here too so that callers under Set-StrictMode can read it.
+$script:SaiaiStandalone = $false
 
 function Get-SaiaiAssetName {
     $architecture = [string]$env:PROCESSOR_ARCHITECTURE
@@ -74,6 +77,9 @@ function Add-SaiaiPath {
         [string]::Equals($_.TrimEnd('\'), $Directory.TrimEnd('\'), $comparison)
     })) {
         $env:Path = "$Directory;$env:Path"
+        # New to this process: a console that started this script as a
+        # separate process does not have it yet.
+        $script:SaiaiPathAdded = $true
     }
 }
 
@@ -89,14 +95,20 @@ function Test-SaiaiDirectoryOverride {
 function Stop-SaiaiForReplacement {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
-        [ValidateSet("claude", "codex")][string]$Product = "claude"
+        [ValidateSet("claude", "codex")][string]$Product = "claude",
+        # The short setup output: the stop's standard output is shown only if
+        # it fails (stop starts no proxy, so reading its output cannot wait
+        # on a detached worker); standard error always reaches the console.
+        [switch]$Quiet
     )
 
     $helpText = (& $Path --help | Out-String)
     if ($LASTEXITCODE -ne 0) { throw "Could not inspect the installed SAIAI client's environment support." }
+    $stopOutput = ""
     if ($helpText.Contains("--environment")) {
-        Write-Host "Stopping only the selected SAIAI environment before updating..." -ForegroundColor DarkGray
-        & $Path --environment $Product stop | Out-Host
+        if (-not $Quiet) { Write-Host "Stopping only the selected SAIAI environment before updating..." -ForegroundColor DarkGray }
+        if ($Quiet) { $stopOutput = (& $Path --environment $Product stop | Out-String) }
+        else { & $Path --environment $Product stop | Out-Host }
     }
     else {
         $variable = if ($Product -eq "codex") { "CODEX_HOME" } else { "CLAUDE_CONFIG_DIR" }
@@ -106,11 +118,13 @@ function Stop-SaiaiForReplacement {
             Write-Host "Preserving the old shared proxy while installing for a separate environment. If Windows prevents replacement, close the existing client explicitly and retry." -ForegroundColor DarkGray
             return
         }
-        Write-Host "Stopping the legacy default SAIAI proxy before updating..." -ForegroundColor DarkGray
-        & $Path stop | Out-Host
+        if (-not $Quiet) { Write-Host "Stopping the legacy default SAIAI proxy before updating..." -ForegroundColor DarkGray }
+        if ($Quiet) { $stopOutput = (& $Path stop | Out-String) }
+        else { & $Path stop | Out-Host }
     }
     $stopExitCode = [int]$LASTEXITCODE
     if ($stopExitCode -ne 0) {
+        if ($stopOutput) { Write-Host $stopOutput.TrimEnd() }
         throw "Selected SAIAI environment could not be stopped before update (exit $stopExitCode)."
     }
 }
@@ -238,10 +252,11 @@ function Get-SaiaiRelease {
         [Parameter(Mandatory = $true)][Net.WebClient]$Client,
         [Parameter(Mandatory = $true)][string]$DownloadBase,
         [Parameter(Mandatory = $true)][string]$Asset,
-        [Parameter(Mandatory = $true)][string]$ManifestPath
+        [Parameter(Mandatory = $true)][string]$ManifestPath,
+        [switch]$Quiet
     )
 
-    Write-Host "Checking SAIAI client release metadata..." -ForegroundColor Cyan
+    if (-not $Quiet) { Write-Host "Checking SAIAI client release metadata..." -ForegroundColor Cyan }
     $Client.DownloadFile("$DownloadBase/manifest.json", $ManifestPath)
     $manifest = Get-Content -LiteralPath $ManifestPath -Raw | ConvertFrom-Json
     if ([int]$manifest.manifest_schema -ne 1) {
@@ -274,10 +289,11 @@ function Save-SaiaiReleaseAsset {
         [Parameter(Mandatory = $true)][string]$DownloadBase,
         [Parameter(Mandatory = $true)][string]$Asset,
         [Parameter(Mandatory = $true)]$Release,
-        [Parameter(Mandatory = $true)][string]$Destination
+        [Parameter(Mandatory = $true)][string]$Destination,
+        [switch]$Quiet
     )
 
-    Write-Host "Downloading $Asset..." -ForegroundColor Cyan
+    if (-not $Quiet) { Write-Host "Downloading $Asset..." -ForegroundColor Cyan }
     $Client.DownloadFile("$DownloadBase/$Asset", $Destination)
     if ((Get-Item -LiteralPath $Destination).Length -ne $Release.Size) {
         throw "Size mismatch for $Asset."
@@ -377,10 +393,26 @@ function Invoke-Saiai {
     if ($provided.Count -ge 1 -and $provided[0] -ceq "uninstall") {
         return Invoke-SaiaiUninstall -Arguments @($provided | Select-Object -Skip 1)
     }
-    if ($provided.Count -lt 2) {
-        Write-Error "Usage: Invoke-Saiai <base_url> <api_key> OR Invoke-Saiai init-codex <base_url> <api_key> [--websockets] OR Invoke-Saiai uninstall [--yes] [--dry-run] [--forget-unknown-environments]"
+    # Setup prints a short summary; --verbose (or -Verbose) shows every step
+    # and the full saiai init output. Warnings and errors always show. The
+    # option is the wrapper's own: saiai init rejects it, so it is not passed on.
+    $verbose = [bool]$PSBoundParameters["Verbose"]
+    # -Verbose would also make cmdlets such as New-Item print their own lines.
+    $VerbosePreference = "SilentlyContinue"
+    $remaining = @()
+    foreach ($argument in $provided) {
+        if ($argument -ieq "--verbose" -or $argument -ieq "-Verbose") { $verbose = $true }
+        else { $remaining += $argument }
+    }
+    $provided = $remaining
+    # Uninstall has no --verbose (it always shows everything). A usage error
+    # returns 2 like the uninstall one: Write-Error would throw here.
+    if ($provided.Count -lt 2 -or $provided[0] -ceq "uninstall") {
+        [Console]::Error.WriteLine("Usage: Invoke-Saiai <base_url> <api_key> [--verbose] OR Invoke-Saiai init-codex <base_url> <api_key> [--websockets] [--verbose] OR Invoke-Saiai uninstall [--yes] [--dry-run] [--forget-unknown-environments]")
         return 2
     }
+    $quiet = -not $verbose
+    $product = if ($provided[0] -eq "init-codex") { "codex" } else { "claude" }
 
     $asset = Get-SaiaiAssetName
     $downloadBase = Get-SaiaiDownloadBase
@@ -398,7 +430,7 @@ function Invoke-Saiai {
         $ProgressPreference = "SilentlyContinue"
         $client = New-Object Net.WebClient
         try {
-            $release = Get-SaiaiRelease -Client $client -DownloadBase $downloadBase -Asset $asset -ManifestPath $manifestPath
+            $release = Get-SaiaiRelease -Client $client -DownloadBase $downloadBase -Asset $asset -ManifestPath $manifestPath -Quiet:$quiet
             $expectedSha256 = $release.Sha256
             $releaseVersion = $release.Version
 
@@ -417,20 +449,21 @@ function Invoke-Saiai {
                 ((Get-SaiaiSha256 -Path $installPath) -ceq $expectedSha256)
             $binaryUpdated = $false
             if ($installedMatches) {
-                Write-Host "SAIAI $releaseVersion is already installed; binary download skipped." -ForegroundColor DarkGray
+                if ($verbose) { Write-Host "SAIAI $releaseVersion is already installed; binary download skipped." -ForegroundColor DarkGray }
             }
             else {
                 $binaryUpdated = $true
-                Save-SaiaiReleaseAsset -Client $client -DownloadBase $downloadBase -Asset $asset -Release $release -Destination $candidatePath
+                if ($quiet) { Write-Host ("Installing SAIAI " + $(if ($releaseVersion) { "$releaseVersion " } else { "" }) + "...") }
+                Save-SaiaiReleaseAsset -Client $client -DownloadBase $downloadBase -Asset $asset -Release $release -Destination $candidatePath -Quiet:$quiet
 
                 $installedExists = Test-Path -LiteralPath $installPath -PathType Leaf
                 if ($installedExists) {
-                    Stop-SaiaiForReplacement -Path $installPath -Product $(if ($provided[0] -eq "init-codex") { "codex" } else { "claude" })
+                    Stop-SaiaiForReplacement -Path $installPath -Product $product -Quiet:$quiet
                 }
                 if ($installedExists -and
                     -not (Test-Path -LiteralPath $backupPath)) {
                     [System.IO.File]::Copy($installPath, $backupPath, $false)
-                    Write-Host "Preserved the previous client at $backupPath." -ForegroundColor DarkGray
+                    if ($verbose) { Write-Host "Preserved the previous client at $backupPath." -ForegroundColor DarkGray }
                 }
                 $stagedPath = Join-Path $installDirectory (".saiai.install." + [guid]::NewGuid().ToString("N") + ".exe")
                 try {
@@ -440,7 +473,7 @@ function Invoke-Saiai {
                 finally {
                     Remove-Item -LiteralPath $stagedPath -Force -ErrorAction SilentlyContinue
                 }
-                Write-Host "Installed SAIAI $releaseVersion at $installPath." -ForegroundColor Green
+                if ($verbose) { Write-Host "Installed SAIAI $releaseVersion at $installPath." -ForegroundColor Green }
             }
         }
         finally {
@@ -448,30 +481,85 @@ function Invoke-Saiai {
             $ProgressPreference = $progressBefore
         }
 
+        $script:SaiaiPathAdded = $false
         Add-SaiaiPath -Directory $installDirectory
         $previousBinaryUpdated = $env:SAIAI_BINARY_UPDATED
         $env:SAIAI_BINARY_UPDATED = if ($binaryUpdated) { "1" } else { "0" }
         # Keep the native client's human-readable stdout visible without
         # mixing it into this function's scalar exit-code result. PowerShell
         # otherwise captures both values when callers assign Invoke-Saiai.
+        # saiai init prints only warnings and errors with --brief; the summary
+        # below replaces its step-by-step lines. Success is its exit code,
+        # never its output.
+        # --brief goes right after the subcommand: after the user's arguments
+        # it could be taken as the value of a trailing --api-key or --base-url.
+        $brief = if ($quiet) { @("--brief") } else { @() }
         try {
-            if ($provided[0] -eq "init-codex") {
-                return Invoke-SaiaiNative -Path $installPath -Arguments $provided
+            if ($product -eq "codex") {
+                $codexArguments = @($provided[0]) + $brief + @($provided | Select-Object -Skip 1)
+                $exitCode = Invoke-SaiaiNative -Path $installPath -Arguments $codexArguments
             }
-
-            $claudeArguments = @("init") + $provided
-            return Invoke-SaiaiNative -Path $installPath -Arguments $claudeArguments
+            else {
+                $claudeArguments = @("init") + $brief + $provided
+                $exitCode = Invoke-SaiaiNative -Path $installPath -Arguments $claudeArguments
+            }
         }
         finally {
             $env:SAIAI_BINARY_UPDATED = $previousBinaryUpdated
         }
+        if ($quiet) {
+            if ($exitCode -ne 0) {
+                [Console]::Error.WriteLine("SAIAI setup failed (saiai exited with $exitCode). Run the same command with --verbose to see every step.")
+            }
+            else {
+                Write-SaiaiSummary -Product $product -NewTerminal:([bool]$script:SaiaiStandalone -and [bool]$script:SaiaiPathAdded)
+            }
+        }
+        return $exitCode
+    }
+    catch {
+        if ($quiet) {
+            [Console]::Error.WriteLine("SAIAI setup failed: $($_.Exception.Message) Run the same command with --verbose to see every step.")
+        }
+        throw
     }
     finally {
         Remove-Item -LiteralPath $temporary -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
+# The short summary after a successful setup. SAIAI_SKIP_START=1 (and only
+# that value) makes saiai init skip the start. Setup has put the install
+# directory on PATH, for this session as well.
+# -NewTerminal: this script ran as its own process (powershell -File) and
+# put the install directory on PATH just now; the console that started it
+# finds saiai only in a new terminal. (Piped into iex, this session has it.)
+function Write-SaiaiSummary {
+    param([ValidateSet("claude", "codex")][string]$Product, [switch]$NewTerminal)
+
+    $later = if ($NewTerminal) { "  (in a new terminal)" } else { "" }
+    $skipped = [string]$env:SAIAI_SKIP_START -ceq "1"
+    if ($Product -eq "codex") {
+        if ($skipped) { Write-Host "Done: Codex is set up for the SAIAI local proxy; setup did not start it." }
+        else { Write-Host "Done: Codex is set up for the SAIAI local proxy." }
+        # `saiai codex` starts the proxy when it is not running.
+        Write-Host "Next: run saiai codex$later"
+        Write-Host "Check: saiai doctor codex    Remove: saiai uninstall$later"
+        return
+    }
+    if ($skipped) {
+        Write-Host "Done: Claude Code is set up for the SAIAI local proxy; setup did not start it."
+        Write-Host "Next: saiai --environment claude start, then run claude$later"
+    }
+    else {
+        Write-Host "Done: Claude Code now goes through the SAIAI local proxy."
+        Write-Host "Next: run claude"
+    }
+    Write-Host "Check: saiai doctor claude    Remove: saiai uninstall$later"
+}
+
 if ($args.Count -gt 0) {
+    $script:SaiaiStandalone = $true
     $exitCode = Invoke-Saiai @args
     if ($exitCode -ne 0) {
         exit $exitCode

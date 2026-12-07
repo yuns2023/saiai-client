@@ -585,8 +585,15 @@ bootstrap、旧 setup/revoke 等路径，同时要求现有 local-proxy/OAuth、
 Status/Logs 提示等）；警告、错误、Codex daemon 升级提示与 Linux NSS 信任成功提示
 照常输出（帮助文本"只打印警告和错误"是简写），退出码不变。只有 `init`/`init-codex`
 把 `--brief` 解释为简略输出（`start --brief` 等服务命令拒绝该参数）。SAIAI 的一键
-wrapper 默认不传 `--brief`（只原样转发用户显式给出的参数），输出与此前一致；`start`/`restart` 等命令的输出（含测试脚本解析的
-"SAIAI LaunchAgent started." 等）不受影响。
+wrapper（`setup.sh`/`setup.ps1`/`setup.cmd`）默认在 `init`/`init-codex` 子命令之后、用户参数之前加
+`--brief`（放在末尾会被缺值的 `--api-key` 当成 Key），
+隐藏自身的步骤行（检查 manifest、下载、备份、替换前停止旧代理的输出——停止失败时
+才显示），只在下载时打印 `Installing SAIAI <版本> ...`，初始化成功后按产品与
+`SAIAI_SKIP_START` 打印 `Done:`/`Next:`/`Check:` 摘要；失败时保留原生错误并提示加
+`--verbose` 重跑。wrapper 从不解析 `saiai init` 的输出，成功与否只看退出码。
+`--verbose`（PowerShell 也接受 `-Verbose`，可放在任意位置）是 wrapper 自己的参数，
+不转发给 `saiai`，恢复此前的完整输出且不打印摘要。`start`/`restart` 等命令的输出
+（含测试脚本解析的 "SAIAI LaunchAgent started." 等）不受影响。
 
 重复运行且本次未替换 CLI 二进制时，初始化会比较最终代理运行时配置（Gateway、Key、
 监听地址、CA 和 provider 路由）。若配置未变化、受管服务仍存活且当前 loopback

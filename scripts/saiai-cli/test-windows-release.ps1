@@ -203,6 +203,39 @@ exit 0
     $legacyStatus = Invoke-SaiaiProcess -Path $installed -Arguments @("status")
     Assert-Saiai ($legacyStatus.ExitCode -eq 0) "Windows PowerShell 5.1 initialized client status failed: $($legacyStatus.Output)"
     Assert-Saiai ($legacyStatus.Output.Contains("service active: yes")) "Windows PowerShell 5.1 initialization did not start the background proxy: $($legacyStatus.Output)"
+
+    # The console text of both wrappers, short and --verbose. With
+    # SAIAI_SKIP_START=1 initialization starts no proxy that could hold the
+    # redirected output open.
+    $env:SAIAI_SKIP_START = "1"
+    $outputScript = Join-Path $temporary "wrapper-output.ps1"
+    foreach ($case in @(
+        @{ Arguments = ""; Short = $true },
+        @{ Arguments = " --verbose"; Short = $false },
+        @{ Arguments = " -Verbose"; Short = $false }
+    )) {
+        [IO.File]::WriteAllText($outputScript, ". '$legacySetup'`r`nexit (Invoke-Saiai 'https://output.example.test' 'TEST_ONLY_WINDOWS_OUTPUT_KEY'$($case.Arguments))`r`n")
+        $wrapperOutput = Invoke-SaiaiProcess -Path $legacyPowerShell -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $outputScript) -TimeoutMilliseconds 60000
+        Assert-Saiai ($wrapperOutput.ExitCode -eq 0) "PowerShell wrapper output run failed: $($wrapperOutput.Output)"
+        Assert-Saiai (-not $wrapperOutput.Output.Contains("TEST_ONLY_WINDOWS_OUTPUT_KEY")) "PowerShell wrapper printed the API key"
+        if ($case.Short) {
+            Assert-Saiai ($wrapperOutput.Output.Contains("Done: Claude Code is set up for the SAIAI local proxy; setup did not start it.")) "Short PowerShell wrapper output lacks the summary: $($wrapperOutput.Output)"
+            Assert-Saiai (-not $wrapperOutput.Output.Contains("configured Claude Code for local proxy mode") -and -not $wrapperOutput.Output.Contains("Checking SAIAI client release metadata")) "Short PowerShell wrapper output shows every step: $($wrapperOutput.Output)"
+        }
+        else {
+            Assert-Saiai ($wrapperOutput.Output.Contains("binary download skipped") -and $wrapperOutput.Output.Contains("configured Claude Code for local proxy mode")) "PowerShell wrapper$($case.Arguments) output lacks the steps: $($wrapperOutput.Output)"
+            Assert-Saiai (-not $wrapperOutput.Output.Contains("Done:")) "PowerShell wrapper$($case.Arguments) output has the short summary: $($wrapperOutput.Output)"
+        }
+    }
+    $commandShell = Join-Path $env:WINDIR "System32\cmd.exe"
+    $cmdShort = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, "https://output.example.test", "TEST_ONLY_WINDOWS_OUTPUT_KEY") -TimeoutMilliseconds 60000
+    Assert-Saiai ($cmdShort.ExitCode -eq 0) "CMD wrapper failed: $($cmdShort.Output)"
+    Assert-Saiai ($cmdShort.Output.Contains("Done: Claude Code is set up for the SAIAI local proxy; setup did not start it.") -and -not $cmdShort.Output.Contains("configured Claude Code for local proxy mode")) "Short CMD wrapper output differs: $($cmdShort.Output)"
+    $cmdVerbose = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, "https://output.example.test", "TEST_ONLY_WINDOWS_OUTPUT_KEY", "--verbose") -TimeoutMilliseconds 60000
+    Assert-Saiai ($cmdVerbose.ExitCode -eq 0) "CMD wrapper --verbose failed: $($cmdVerbose.Output)"
+    Assert-Saiai ($cmdVerbose.Output.Contains("binary download skipped") -and $cmdVerbose.Output.Contains("configured Claude Code for local proxy mode") -and -not $cmdVerbose.Output.Contains("Done:")) "CMD wrapper --verbose output differs: $($cmdVerbose.Output)"
+    $cmdFailed = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, "ftp://output.example.test", "TEST_ONLY_WINDOWS_OUTPUT_KEY") -TimeoutMilliseconds 60000
+    Assert-Saiai ($cmdFailed.ExitCode -eq 1 -and $cmdFailed.Output.Contains("The base URL scheme must be http or https") -and $cmdFailed.Output.Contains("SAIAI setup failed (saiai exited with 1). Run the same command with --verbose") -and -not $cmdFailed.Output.Contains("Done:")) "Failed CMD wrapper output differs: $($cmdFailed.Output)"
 }
 finally {
     $installedForCleanup = Join-Path $install "saiai.exe"
