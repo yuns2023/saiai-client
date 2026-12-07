@@ -100,12 +100,14 @@ if exist "%INSTALL_PATH%\" (
   goto failed
 )
 
+rem SHA-256 through .NET, not Get-FileHash: started from a PowerShell 7 console,
+rem Windows PowerShell inherits its module path and may not find Get-FileHash.
 set "INSTALLED_MATCHES=0"
 set "SAIAI_BINARY_UPDATED=0"
 set "ACTUAL_INSTALLED_SHA256="
 if exist "%INSTALL_PATH%" (
   powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ^
-    "$ErrorActionPreference='Stop'; $item=Get-Item -LiteralPath $env:INSTALL_PATH -Force; if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Refusing to use a reparse-point install path' }; $hash=(Get-FileHash -LiteralPath $env:INSTALL_PATH -Algorithm SHA256).Hash.ToLowerInvariant(); [IO.File]::WriteAllText($env:INSTALLED_HASH,$hash)"
+    "$ErrorActionPreference='Stop'; $item=Get-Item -LiteralPath $env:INSTALL_PATH -Force; if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Refusing to use a reparse-point install path' }; $f=[IO.File]::OpenRead($env:INSTALL_PATH); try { $hash=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($f)).Replace('-','').ToLowerInvariant() } finally { $f.Dispose() }; [IO.File]::WriteAllText($env:INSTALLED_HASH,$hash)"
   if errorlevel 1 goto failed
   set /p ACTUAL_INSTALLED_SHA256=<"%INSTALLED_HASH%"
 )
@@ -126,7 +128,7 @@ if "%VERBOSE%"=="1" (
   echo Installing SAIAI ...
 )
 powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ^
-  "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $url=$env:DOWNLOAD_BASE.TrimEnd('/')+'/'+$env:ASSET; (New-Object Net.WebClient).DownloadFile($url,$env:CANDIDATE); $item=Get-Item -LiteralPath $env:CANDIDATE; if ($item.Length -ne [long]$env:EXPECTED_SIZE) { throw 'Size mismatch' }; $hash=(Get-FileHash -LiteralPath $env:CANDIDATE -Algorithm SHA256).Hash.ToLowerInvariant(); if ($hash -cne $env:EXPECTED_SHA256) { throw 'SHA-256 mismatch' }"
+  "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $url=$env:DOWNLOAD_BASE.TrimEnd('/')+'/'+$env:ASSET; (New-Object Net.WebClient).DownloadFile($url,$env:CANDIDATE); $item=Get-Item -LiteralPath $env:CANDIDATE; if ($item.Length -ne [long]$env:EXPECTED_SIZE) { throw 'Size mismatch' }; $f=[IO.File]::OpenRead($env:CANDIDATE); try { $hash=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($f)).Replace('-','').ToLowerInvariant() } finally { $f.Dispose() }; if ($hash -cne $env:EXPECTED_SHA256) { throw 'SHA-256 mismatch' }"
 if errorlevel 1 goto failed
 
 if exist "%INSTALL_PATH%" if not exist "%BACKUP_PATH%" copy /B /Y "%INSTALL_PATH%" "%BACKUP_PATH%" >nul
