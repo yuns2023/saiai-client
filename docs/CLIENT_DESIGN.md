@@ -585,8 +585,27 @@ bootstrap、旧 setup/revoke 等路径，同时要求现有 local-proxy/OAuth、
 Status/Logs 提示等）；警告、错误、Codex daemon 升级提示与 Linux NSS 信任成功提示
 照常输出（帮助文本"只打印警告和错误"是简写），退出码不变。只有 `init`/`init-codex`
 把 `--brief` 解释为简略输出（`start --brief` 等服务命令拒绝该参数）。SAIAI 的一键
-wrapper 默认不传 `--brief`（只原样转发用户显式给出的参数），输出与此前一致；`start`/`restart` 等命令的输出（含测试脚本解析的
-"SAIAI LaunchAgent started." 等）不受影响。
+wrapper（`setup.sh`/`setup.ps1`/`setup.cmd`）默认给 `init`/`init-codex` 加 `--brief`：
+`setup.sh`/`setup.ps1` 以及 `setup.cmd` 的 Claude 路径放在子命令之后、用户参数之前；
+`setup.cmd` 的 Codex 路径只能整体转发 `%*`，`--brief` 在末尾，因此拒绝以
+`--api-key`/`--base-url` 结尾的命令（返回 2），否则缺值的选项会把 `--brief` 当成值。
+wrapper 隐藏自身的步骤行（检查 manifest、下载、备份、替换前停止旧代理的输出——停止
+失败时才显示），只在下载时打印 `Installing SAIAI <版本> ...`，初始化成功后按产品与
+`SAIAI_SKIP_START` 打印 `Done:`/`Next:`/`Check:` 摘要；摘要只在 PATH 上的 `saiai`
+就是本次安装的文件时写裸命令，否则写完整路径（`setup.cmd` 总是完整路径）。失败时
+保留原生错误、退出码不变，并提示如何查看每一步。wrapper 从不解析 `saiai init` 的
+输出，成功与否只看退出码。
+
+完整输出：`setup.sh`/`setup.ps1` 接受 `--verbose`（PowerShell 也接受公共参数
+`-Verbose`，可放在任意位置；紧跟 `--api-key`/`--base-url` 的值永远原样转发，即使它是
+`--verbose`），三个 wrapper 都接受环境变量 `SAIAI_SETUP_VERBOSE=1`。`setup.cmd` 永远用
+`%*` 原样转发参数（重组参数会让 cmd 把未加引号的 `=` `,` `;` 当分隔符），所以不接受
+`--verbose` 参数，遇到时报用法错误并提示设置环境变量。完整输出与此前一致、不打印
+摘要，wrapper 也不加 `--brief`；用户自己传的 `--brief` 原样转发。`uninstall` 不接受
+verbose 选项（它一直是完整输出）。`start`/`restart` 等命令的输出（含测试脚本解析的
+"SAIAI LaunchAgent started." 等）不受影响。wrapper 与 `saiai` 二进制在同一 release 中
+发布；把新 wrapper 用 `SAIAI_DOWNLOAD_BASE` 指向不支持 `--brief` 的旧 manifest 时，
+`saiai init` 会报未知参数 `--brief`。
 
 重复运行且本次未替换 CLI 二进制时，初始化会比较最终代理运行时配置（Gateway、Key、
 监听地址、CA 和 provider 路由）。若配置未变化、受管服务仍存活且当前 loopback

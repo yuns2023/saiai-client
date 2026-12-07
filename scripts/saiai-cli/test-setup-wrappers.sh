@@ -25,6 +25,26 @@ fi
 printf 'UPDATED=%s\n' "${SAIAI_BINARY_UPDATED:-}" >>"${SAIAI_TEST_BINARY_INVOKED:?}"
 printf 'CALL\n' >>"${SAIAI_TEST_BINARY_INVOKED:?}"
 printf '%s\n' "$@" >>"${SAIAI_TEST_BINARY_INVOKED:?}"
+# Like saiai init: --brief drops the informational lines, never a warning or
+# an error.
+brief=0
+for argument in "$@"; do
+  [ "${argument}" != --brief ] || brief=1
+done
+# Like saiai init: an option at the end without its value is an error.
+last=""
+for argument in "$@"; do
+  last="${argument}"
+done
+if [ "${last}" = --api-key ] || [ "${last}" = --base-url ]; then
+  printf 'Error: Missing value for %s\n' "${last}" >&2
+  exit 1
+fi
+[ "${brief}" = 1 ] || printf 'TEST_INFO_LINE configured\n'
+printf 'TEST_WARNING_LINE\n' >&2
+if [ "${SAIAI_TEST_EXIT:-0}" != 0 ]; then
+  printf 'Error: TEST_ERROR_LINE\n' >&2
+fi
 exit "${SAIAI_TEST_EXIT:-0}"
 SH
 chmod +x "${asset}"
@@ -94,13 +114,29 @@ mapfile -t first_invocation <"${invoked}"
 test "${first_invocation[0]}" = "UPDATED=1"
 test "${first_invocation[1]}" = "CALL"
 test "${first_invocation[2]}" = "init"
-test "${first_invocation[3]}" = "https://gateway.example.test"
-test "${first_invocation[4]}" = "${first_key}"
-test "${#first_invocation[@]}" -eq 5
+# --brief right after the subcommand, before the user's arguments.
+test "${first_invocation[3]}" = "--brief"
+test "${first_invocation[4]}" = "https://gateway.example.test"
+test "${first_invocation[5]}" = "${first_key}"
+test "${#first_invocation[@]}" -eq 6
 test "$(grep -Fc '/manifest.json' "${curl_log}")" -eq 1
 test "$(grep -Fc '/saiai-linux-x86_64' "${curl_log}")" -eq 1
 if grep -Fq "${first_key}" "${output}"; then
   echo "wrapper printed the API key" >&2
+  exit 1
+fi
+# The default output: the short summary, the PATH hint and the client's
+# warning; none of the wrapper steps or the client's informational lines.
+expected_output="$(printf '%s\n' \
+  "Installing SAIAI 1.1.25 ..." \
+  "Add ${install_dir} to PATH when you want to run saiai directly." \
+  "TEST_WARNING_LINE" \
+  "Done: Claude Code now goes through the SAIAI local proxy." \
+  "Next: run claude" \
+  "Check: ${install_dir}/saiai doctor claude    Remove: ${install_dir}/saiai uninstall")"
+if [ "$(cat "${output}")" != "${expected_output}" ]; then
+  echo "unexpected default setup output:" >&2
+  cat "${output}" >&2
   exit 1
 fi
 
@@ -110,36 +146,151 @@ mapfile -t second_invocation <"${invoked}"
 test "${second_invocation[0]}" = "UPDATED=0"
 test "${second_invocation[1]}" = "CALL"
 test "${second_invocation[2]}" = "init"
-test "${second_invocation[3]}" = "https://new-gateway.example.test"
-test "${second_invocation[4]}" = "${second_key}"
-test "${#second_invocation[@]}" -eq 5
+test "${second_invocation[3]}" = "--brief"
+test "${second_invocation[4]}" = "https://new-gateway.example.test"
+test "${second_invocation[5]}" = "${second_key}"
+test "${#second_invocation[@]}" -eq 6
 test "$(grep -Fc '/manifest.json' "${curl_log}")" -eq 2
 test "$(grep -Fc '/saiai-linux-x86_64' "${curl_log}")" -eq 1
-grep -Fq 'binary download skipped' "${output}"
+# Nothing to install: no "Installing" line.
+expected_output="$(printf '%s\n' \
+  "Add ${install_dir} to PATH when you want to run saiai directly." \
+  "TEST_WARNING_LINE" \
+  "Done: Claude Code now goes through the SAIAI local proxy." \
+  "Next: run claude" \
+  "Check: ${install_dir}/saiai doctor claude    Remove: ${install_dir}/saiai uninstall")"
+if [ "$(cat "${output}")" != "${expected_output}" ]; then
+  echo "unexpected default repeat setup output:" >&2
+  cat "${output}" >&2
+  exit 1
+fi
 
+# --verbose, anywhere: the wrapper steps and the full client output, as before
+# the short summary; the option itself is not passed on.
+for position in last first; do
+  if [ "${position}" = last ]; then
+    run_setup "https://new-gateway.example.test" "${second_key}" --verbose
+  else
+    run_setup --verbose "https://new-gateway.example.test" "${second_key}"
+  fi
+  mapfile -t verbose_invocation <"${invoked}"
+  test "${verbose_invocation[2]}" = "init"
+  test "${verbose_invocation[3]}" = "https://new-gateway.example.test"
+  test "${verbose_invocation[4]}" = "${second_key}"
+  test "${#verbose_invocation[@]}" -eq 5
+  expected_output="$(printf '%s\n' \
+    "Checking SAIAI client release metadata..." \
+    "SAIAI 1.1.25 is already installed; binary download skipped." \
+    "Add ${install_dir} to PATH when you want to run saiai directly." \
+    "TEST_INFO_LINE configured" \
+    "TEST_WARNING_LINE")"
+  if [ "$(cat "${output}")" != "${expected_output}" ]; then
+    echo "unexpected --verbose (${position}) setup output:" >&2
+    cat "${output}" >&2
+    exit 1
+  fi
+done
+
+# A failing client: its exit status, warning and error, and how to see more.
+export SAIAI_TEST_EXIT=7
+set +e
+run_setup "https://new-gateway.example.test" "${second_key}"
+failed_status=$?
+set -e
+test "${failed_status}" -eq 7
+grep -Fxq 'TEST_WARNING_LINE' "${output}"
+grep -Fxq 'Error: TEST_ERROR_LINE' "${output}"
+grep -Fxq 'SAIAI setup failed (exit 7). Run the same command with --verbose to see every step.' "${output}"
+if grep -Fq 'Done:' "${output}"; then
+  echo "failed setup printed the success summary" >&2
+  exit 1
+fi
+set +e
+run_setup "https://new-gateway.example.test" "${second_key}" --verbose
+failed_status=$?
+set -e
+test "${failed_status}" -eq 7
+grep -Fxq 'Error: TEST_ERROR_LINE' "${output}"
+grep -Fxq 'TEST_INFO_LINE configured' "${output}"
+if grep -Fq 'SAIAI setup failed' "${output}"; then
+  echo "--verbose setup printed the short-output hint" >&2
+  exit 1
+fi
+unset SAIAI_TEST_EXIT
+
+# A failed download: the short output still says how to see the steps.
+export SAIAI_TEST_CURL_FAIL=1
+if run_setup "https://new-gateway.example.test" "${second_key}"; then
+  echo "setup succeeded without the release manifest" >&2
+  exit 1
+fi
+unset SAIAI_TEST_CURL_FAIL
+grep -Fq 'Run the same command with --verbose to see every step.' "${output}"
+test ! -e "${invoked}"
+
+# SAIAI_SKIP_START=1: the summary does not claim a running proxy. With the
+# install directory on PATH the summary names saiai by name.
+SAIAI_SKIP_START=1 SAIAI_TEST_PATH="${install_dir}:${fake_bin}:${PATH}" \
+  run_setup "https://new-gateway.example.test" "${second_key}"
+expected_output="$(printf '%s\n' \
+  "TEST_WARNING_LINE" \
+  "Done: Claude Code is set up for the SAIAI local proxy; setup did not start it." \
+  "Next: saiai --environment claude start, then run claude" \
+  "Check: saiai doctor claude    Remove: saiai uninstall")"
+if [ "$(cat "${output}")" != "${expected_output}" ]; then
+  echo "unexpected SAIAI_SKIP_START=1 setup output:" >&2
+  cat "${output}" >&2
+  exit 1
+fi
+
+manifest_before="$(grep -Fc '/manifest.json' "${curl_log}")"
 run_setup init-codex "https://gateway.example.test/v1" "TEST_ONLY_CODEX_KEY" --websockets
 mapfile -t codex_invocation <"${invoked}"
 test "${codex_invocation[0]}" = "UPDATED=0"
 test "${codex_invocation[1]}" = "CALL"
 test "${codex_invocation[2]}" = "init-codex"
-test "${codex_invocation[3]}" = "https://gateway.example.test/v1"
-test "${codex_invocation[4]}" = "TEST_ONLY_CODEX_KEY"
-test "${codex_invocation[5]}" = "--websockets"
-test "${#codex_invocation[@]}" -eq 6
-test "$(grep -Fc '/manifest.json' "${curl_log}")" -eq 3
+test "${codex_invocation[3]}" = "--brief"
+test "${codex_invocation[4]}" = "https://gateway.example.test/v1"
+test "${codex_invocation[5]}" = "TEST_ONLY_CODEX_KEY"
+test "${codex_invocation[6]}" = "--websockets"
+test "${#codex_invocation[@]}" -eq 7
+expected_output="$(printf '%s\n' \
+  "Add ${install_dir} to PATH when you want to run saiai directly." \
+  "TEST_WARNING_LINE" \
+  "Done: Codex is set up for the SAIAI local proxy." \
+  "Next: run ${install_dir}/saiai codex" \
+  "Check: ${install_dir}/saiai doctor codex    Remove: ${install_dir}/saiai uninstall")"
+if [ "$(cat "${output}")" != "${expected_output}" ]; then
+  echo "unexpected default Codex setup output:" >&2
+  cat "${output}" >&2
+  exit 1
+fi
+SAIAI_SKIP_START=1 run_setup init-codex "https://gateway.example.test/v1" "TEST_ONLY_CODEX_KEY"
+grep -Fxq 'Done: Codex is set up for the SAIAI local proxy; setup did not start it.' "${output}"
+grep -Fxq "Next: run ${install_dir}/saiai codex" "${output}"
+test "$(grep -Fc '/manifest.json' "${curl_log}")" -eq "$((manifest_before + 2))"
 test "$(grep -Fc '/saiai-linux-x86_64' "${curl_log}")" -eq 1
 
 mkdir -p "${home}/.saiai"
 printf '%s\n' '{"base_url":"https://reuse.example.test","api_key":"TEST_ONLY_REUSED_CODEX_KEY"}' >"${home}/.saiai/config.json"
+manifest_before="$(grep -Fc '/manifest.json' "${curl_log}")"
 run_setup init-codex
 mapfile -t reused_invocation <"${invoked}"
 test "${reused_invocation[0]}" = "UPDATED=0"
 test "${reused_invocation[1]}" = "CALL"
 test "${reused_invocation[2]}" = "init-codex"
+test "${reused_invocation[3]}" = "--brief"
+test "${reused_invocation[4]}" = "https://reuse.example.test"
+test "${reused_invocation[5]}" = "TEST_ONLY_REUSED_CODEX_KEY"
+test "${#reused_invocation[@]}" -eq 6
+test "$(grep -Fc '/manifest.json' "${curl_log}")" -eq "$((manifest_before + 1))"
+# The saved-config form takes --verbose too.
+run_setup init-codex --verbose
+mapfile -t reused_invocation <"${invoked}"
+test "${reused_invocation[2]}" = "init-codex"
 test "${reused_invocation[3]}" = "https://reuse.example.test"
-test "${reused_invocation[4]}" = "TEST_ONLY_REUSED_CODEX_KEY"
 test "${#reused_invocation[@]}" -eq 5
-test "$(grep -Fc '/manifest.json' "${curl_log}")" -eq 4
+grep -Fxq 'TEST_INFO_LINE configured' "${output}"
 test "$(grep -Fc '/saiai-linux-x86_64' "${curl_log}")" -eq 1
 
 # macOS as root: refused before any download or client call.
@@ -183,7 +334,8 @@ SAIAI_TEST_PATH="${mac_bin}:/usr/bin" run_setup init-codex "https://mac.example.
 test -s "${node_log}"
 mapfile -t mac_node_invocation <"${invoked}"
 test "${mac_node_invocation[2]}" = "init-codex"
-test "${mac_node_invocation[3]}" = "https://mac.example.test/v1"
+test "${mac_node_invocation[3]}" = "--brief"
+test "${mac_node_invocation[4]}" = "https://mac.example.test/v1"
 
 # macOS with neither a usable Python nor Node: plutil reads the manifest and
 # the saved config. The fake plutil mirrors `plutil -extract KEY raw -o - FILE`.
@@ -232,9 +384,10 @@ printf '%s\n' '{"base_url":"https://plutil.example.test","api_key":"TEST_ONLY_PL
 SAIAI_TEST_PATH="${plutil_path}" run_setup init-codex
 mapfile -t plutil_invocation <"${invoked}"
 test "${plutil_invocation[2]}" = "init-codex"
-test "${plutil_invocation[3]}" = "https://plutil.example.test"
-test "${plutil_invocation[4]}" = "TEST_ONLY_PLUTIL_KEY"
-test "${#plutil_invocation[@]}" -eq 5
+test "${plutil_invocation[3]}" = "--brief"
+test "${plutil_invocation[4]}" = "https://plutil.example.test"
+test "${plutil_invocation[5]}" = "TEST_ONLY_PLUTIL_KEY"
+test "${#plutil_invocation[@]}" -eq 6
 
 # plutil rejects a bad manifest the same way Python and Node do.
 cp "${fixtures}/manifest.json" "${temporary}/manifest.good"
@@ -315,12 +468,88 @@ printf 'https://project.example.test\nTEST_ONLY_PROJECT_SCOPE_KEY\n' | \
   SAIAI_TEST_CODEX_HOME="${home}/project-codex" run_setup init-codex
 mapfile -t project_invocation <"${invoked}"
 test "${project_invocation[2]}" = "init-codex"
-test "${project_invocation[3]}" = "https://project.example.test"
-test "${project_invocation[4]}" = "TEST_ONLY_PROJECT_SCOPE_KEY"
+test "${project_invocation[3]}" = "--brief"
+test "${project_invocation[4]}" = "https://project.example.test"
+test "${project_invocation[5]}" = "TEST_ONLY_PROJECT_SCOPE_KEY"
+
 if grep -Fq 'TEST_ONLY_DEFAULT_SCOPE_KEY' "${invoked}"; then
   echo "interactive project setup reused the default Key" >&2
   exit 1
 fi
+
+# No saved Key and nothing typed: say what is missing.
+if SAIAI_TEST_CODEX_HOME="${home}/other-project-codex" run_setup init-codex </dev/null; then
+  echo "interactive setup succeeded without input" >&2
+  exit 1
+fi
+grep -Fq 'No SAIAI Gateway URL was entered' "${output}"
+test ! -e "${invoked}"
+
+# A trailing option without its value stays an error: --brief, added by the
+# wrapper, never follows the user's arguments.
+for form in init init-codex; do
+  if [ "${form}" = init ]; then
+    set +e; run_setup "https://gateway.example.test" --api-key; dangling_status=$?; set -e
+    expected_call="init --brief https://gateway.example.test --api-key"
+  else
+    set +e; run_setup init-codex "https://gateway.example.test/v1" --api-key; dangling_status=$?; set -e
+    expected_call="init-codex --brief https://gateway.example.test/v1 --api-key"
+  fi
+  test "${dangling_status}" -eq 1
+  mapfile -t dangling_invocation <"${invoked}"
+  test "${dangling_invocation[*]:2}" = "${expected_call}"
+  grep -Fxq 'Error: Missing value for --api-key' "${output}"
+  if grep -Fq 'Done:' "${output}"; then
+    echo "setup with a dangling --api-key printed the success summary" >&2
+    exit 1
+  fi
+done
+
+# The value after --api-key / --base-url is passed on as given, even when it
+# reads --verbose (and it does not turn on verbose output).
+run_setup --base-url "--verbose" --api-key "--verbose"
+mapfile -t role_invocation <"${invoked}"
+test "${#role_invocation[@]}" -eq 8
+test "${role_invocation[*]:2}" = "init --brief --base-url --verbose --api-key --verbose"
+grep -Fq 'Done:' "${output}"
+run_setup "https://gateway.example.test" --api-key "--verbose" --verbose
+mapfile -t role_invocation <"${invoked}"
+test "${role_invocation[*]:2}" = "init https://gateway.example.test --api-key --verbose"
+grep -Fxq 'TEST_INFO_LINE configured' "${output}"
+
+# SAIAI_SETUP_VERBOSE=1 is the same as --verbose.
+SAIAI_SETUP_VERBOSE=1 run_setup "https://gateway.example.test" "TEST_ONLY_KEY"
+mapfile -t env_invocation <"${invoked}"
+test "${env_invocation[*]:2}" = "init https://gateway.example.test TEST_ONLY_KEY"
+grep -Fxq 'Checking SAIAI client release metadata...' "${output}"
+
+# A failure before the release check (no temporary directory) also says how
+# to see every step.
+if TMPDIR="${temporary}/missing-tmp" run_setup "https://gateway.example.test" "TEST_ONLY_KEY"; then
+  echo "setup succeeded without a temporary directory" >&2
+  exit 1
+fi
+grep -Fq 'Run the same command with --verbose to see every step.' "${output}"
+test ! -e "${invoked}"
+
+# An older saiai first on PATH: the summary names the installed program by
+# its path.
+older_bin="${temporary}/older-bin"
+mkdir -p "${older_bin}"
+printf '#!/usr/bin/env bash\nexit 0\n' >"${older_bin}/saiai"
+chmod +x "${older_bin}/saiai"
+SAIAI_TEST_PATH="${older_bin}:${install_dir}:${fake_bin}:${PATH}" run_setup "https://gateway.example.test" "TEST_ONLY_KEY"
+grep -Fxq "Check: ${install_dir}/saiai doctor claude    Remove: ${install_dir}/saiai uninstall" "${output}"
+
+# --verbose is not an uninstall option: refused before anything runs.
+curl_before="$(wc -l <"${curl_log}")"
+if run_setup --verbose uninstall --yes; then
+  echo "wrapper ran --verbose uninstall" >&2
+  exit 1
+fi
+test ! -e "${invoked}"
+test "$(wc -l <"${curl_log}")" -eq "${curl_before}"
+grep -Fq 'Usage:' "${output}"
 
 # Uninstall: the wrapper only selects a capable native executor.
 curl_before="$(wc -l <"${curl_log}")"

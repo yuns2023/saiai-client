@@ -3,7 +3,34 @@ setlocal EnableExtensions DisableDelayedExpansion
 
 rem Install or reuse SAIAI, apply config, and start the Claude local proxy.
 if /I "%~1"=="uninstall" goto uninstall
+
+rem A variable named ERRORLEVEL would hide the real exit code of the client.
+set "ERRORLEVEL="
+
+rem Setup prints a short summary; SAIAI_SETUP_VERBOSE=1 shows every step and the
+rem full saiai init output. Warnings and errors always show. The arguments are
+rem passed on to saiai exactly as given (%%*), never rebuilt: cmd would split an
+rem unquoted value at = , or ; when rebuilding. So a --verbose argument cannot be
+rem removed and is refused instead.
+set "VERBOSE=0"
+if "%SAIAI_SETUP_VERBOSE%"=="1" set "VERBOSE=1"
 if "%~2"=="" goto usage
+set "PRODUCT=claude"
+if /I "%~1"=="init-codex" set "PRODUCT=codex"
+rem Look at every argument (only to check it; %%* stays as given).
+set "LAST_ARGUMENT="
+:scan_arguments
+if [%1]==[] goto arguments_scanned
+if /I "%~1"=="--verbose" goto verbose_argument
+set "LAST_ARGUMENT=%~1"
+shift
+goto scan_arguments
+:arguments_scanned
+rem Without verbose output, init-codex gets --brief after the user's arguments
+rem (%%* cannot take one after its first word): refuse a trailing option that
+rem would take it as its value (exit 2).
+if /I "%LAST_ARGUMENT%"=="--api-key" goto usage
+if /I "%LAST_ARGUMENT%"=="--base-url" goto usage
 
 set "ARCH=%PROCESSOR_ARCHITECTURE%"
 if /I "%ARCH%"=="X86" if not "%PROCESSOR_ARCHITEW6432%"=="" set "ARCH=%PROCESSOR_ARCHITEW6432%"
@@ -13,7 +40,7 @@ if /I "%ARCH%"=="ARM64" set "ASSET=saiai-windows-aarch64.exe"
 if /I "%ARCH%"=="AARCH64" set "ASSET=saiai-windows-aarch64.exe"
 if not defined ASSET (
   echo Unsupported Windows architecture: %ARCH% 1>&2
-  exit /b 1
+  goto failed_early
 )
 
 if not "%SAIAI_DOWNLOAD_BASE%"=="" (
@@ -31,7 +58,7 @@ if not "%SAIAI_INSTALL_DIR%"=="" (
   set "INSTALL_DIR=%USERPROFILE%\AppData\Local\SAIAI\bin"
 ) else (
   echo Cannot resolve the per-user install directory. Set SAIAI_INSTALL_DIR. 1>&2
-  exit /b 1
+  goto failed_early
 )
 
 set "TEMP_ROOT=%TEMP%\saiai-install-%RANDOM%%RANDOM%"
@@ -49,13 +76,15 @@ for %%I in ("%STAGED_PATH%") do set "STAGED_PATH=%%~fI"
 mkdir "%TEMP_ROOT%" >nul 2>nul
 mkdir "%INSTALL_DIR%" >nul 2>nul
 
-echo Checking SAIAI client release metadata...
+if "%VERBOSE%"=="1" echo Checking SAIAI client release metadata...
 powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ^
   "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $url=$env:DOWNLOAD_BASE.TrimEnd('/')+'/manifest.json'; (New-Object Net.WebClient).DownloadFile($url,$env:MANIFEST)"
 if errorlevel 1 goto failed
 
+rem The pipe below is inside the quoted -Command string, which cmd passes on
+rem as is: an escaping caret there would reach PowerShell and break the command.
 powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ^
-  "$ErrorActionPreference='Stop'; $m=Get-Content -LiteralPath $env:MANIFEST -Raw ^| ConvertFrom-Json; if ([int]$m.manifest_schema -ne 1) { throw 'Unsupported manifest schema' }; if ([string]$m.client_mode -cne 'local-proxy') { throw 'Release is not a local-proxy client' }; if ([int]$m.configuration_schema_version -ne 1) { throw 'Unsupported configuration schema' }; $p=$m.assets.PSObject.Properties[$env:ASSET]; if ($null -eq $p) { throw 'Asset missing from manifest' }; $sha=[string]$p.Value.sha256; $size=[long]$p.Value.size; $version=[string]$m.version; if ($sha -notmatch '^[0-9a-f]{64}$' -or $size -le 0) { throw 'Invalid asset metadata' }; [IO.File]::WriteAllLines($env:EXPECTED,@($sha,$size.ToString([Globalization.CultureInfo]::InvariantCulture),$version))"
+  "$ErrorActionPreference='Stop'; $m=Get-Content -LiteralPath $env:MANIFEST -Raw | ConvertFrom-Json; if ([int]$m.manifest_schema -ne 1) { throw 'Unsupported manifest schema' }; if ([string]$m.client_mode -cne 'local-proxy') { throw 'Release is not a local-proxy client' }; if ([int]$m.configuration_schema_version -ne 1) { throw 'Unsupported configuration schema' }; $p=$m.assets.PSObject.Properties[$env:ASSET]; if ($null -eq $p) { throw 'Asset missing from manifest' }; $sha=[string]$p.Value.sha256; $size=[long]$p.Value.size; $version=[string]$m.version; if ($sha -notmatch '^[0-9a-f]{64}$' -or $size -le 0) { throw 'Invalid asset metadata' }; [IO.File]::WriteAllLines($env:EXPECTED,@($sha,$size.ToString([Globalization.CultureInfo]::InvariantCulture),$version))"
 if errorlevel 1 goto failed
 set /p EXPECTED_SHA256=<"%EXPECTED%"
 set "EXPECTED_SIZE="
@@ -70,24 +99,35 @@ if exist "%INSTALL_PATH%\" (
   goto failed
 )
 
+rem SHA-256 through .NET, not Get-FileHash: started from a PowerShell 7 console,
+rem Windows PowerShell inherits its module path and may not find Get-FileHash.
 set "INSTALLED_MATCHES=0"
 set "SAIAI_BINARY_UPDATED=0"
+set "ACTUAL_INSTALLED_SHA256="
 if exist "%INSTALL_PATH%" (
   powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ^
-    "$ErrorActionPreference='Stop'; $item=Get-Item -LiteralPath $env:INSTALL_PATH -Force; if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Refusing to use a reparse-point install path' }; $hash=(Get-FileHash -LiteralPath $env:INSTALL_PATH -Algorithm SHA256).Hash.ToLowerInvariant(); [IO.File]::WriteAllText($env:INSTALLED_HASH,$hash)"
+    "$ErrorActionPreference='Stop'; $item=Get-Item -LiteralPath $env:INSTALL_PATH -Force; if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Refusing to use a reparse-point install path' }; $f=[IO.File]::OpenRead($env:INSTALL_PATH); try { $hash=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($f)).Replace('-','').ToLowerInvariant() } finally { $f.Dispose() }; [IO.File]::WriteAllText($env:INSTALLED_HASH,$hash)"
   if errorlevel 1 goto failed
   set /p ACTUAL_INSTALLED_SHA256=<"%INSTALLED_HASH%"
-  if /I "%ACTUAL_INSTALLED_SHA256%"=="%EXPECTED_SHA256%" set "INSTALLED_MATCHES=1"
 )
+rem Compared outside the block: inside it, %%ACTUAL_INSTALLED_SHA256%% is expanded
+rem when the block is read, before set /p has run.
+if defined ACTUAL_INSTALLED_SHA256 if /I "%ACTUAL_INSTALLED_SHA256%"=="%EXPECTED_SHA256%" set "INSTALLED_MATCHES=1"
 
 if "%INSTALLED_MATCHES%"=="1" (
-  echo SAIAI %RELEASE_VERSION% is already installed; binary download skipped.
+  if "%VERBOSE%"=="1" echo SAIAI %RELEASE_VERSION% is already installed; binary download skipped.
   goto configure
 )
 
-echo Downloading %ASSET%...
+if "%VERBOSE%"=="1" (
+  echo Downloading %ASSET%...
+) else if defined RELEASE_VERSION (
+  echo Installing SAIAI %RELEASE_VERSION% ...
+) else (
+  echo Installing SAIAI ...
+)
 powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ^
-  "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $url=$env:DOWNLOAD_BASE.TrimEnd('/')+'/'+$env:ASSET; (New-Object Net.WebClient).DownloadFile($url,$env:CANDIDATE); $item=Get-Item -LiteralPath $env:CANDIDATE; if ($item.Length -ne [long]$env:EXPECTED_SIZE) { throw 'Size mismatch' }; $hash=(Get-FileHash -LiteralPath $env:CANDIDATE -Algorithm SHA256).Hash.ToLowerInvariant(); if ($hash -cne $env:EXPECTED_SHA256) { throw 'SHA-256 mismatch' }"
+  "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $url=$env:DOWNLOAD_BASE.TrimEnd('/')+'/'+$env:ASSET; (New-Object Net.WebClient).DownloadFile($url,$env:CANDIDATE); $item=Get-Item -LiteralPath $env:CANDIDATE; if ($item.Length -ne [long]$env:EXPECTED_SIZE) { throw 'Size mismatch' }; $f=[IO.File]::OpenRead($env:CANDIDATE); try { $hash=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($f)).Replace('-','').ToLowerInvariant() } finally { $f.Dispose() }; if ($hash -cne $env:EXPECTED_SHA256) { throw 'SHA-256 mismatch' }"
 if errorlevel 1 goto failed
 
 if exist "%INSTALL_PATH%" if not exist "%BACKUP_PATH%" copy /B /Y "%INSTALL_PATH%" "%BACKUP_PATH%" >nul
@@ -95,27 +135,84 @@ copy /B /Y "%CANDIDATE%" "%STAGED_PATH%" >nul
 if errorlevel 1 goto failed
 move /Y "%STAGED_PATH%" "%INSTALL_PATH%" >nul
 if errorlevel 1 goto failed
-echo Installed SAIAI %RELEASE_VERSION% at %INSTALL_PATH%.
+if "%VERBOSE%"=="1" echo Installed SAIAI %RELEASE_VERSION% at %INSTALL_PATH%.
 set "SAIAI_BINARY_UPDATED=1"
 
 :configure
-if /I "%~1"=="init-codex" goto configure_codex
-"%INSTALL_PATH%" init %*
+rem saiai init prints only warnings and errors with --brief; the summary below
+rem replaces its step-by-step lines. Success is its exit code, never its output.
+rem The arguments always pass on unchanged as %%*.
+if "%VERBOSE%"=="1" goto configure_verbose
+if "%PRODUCT%"=="codex" goto configure_codex
+"%INSTALL_PATH%" init --brief %*
 set "SAIAI_EXIT=%ERRORLEVEL%"
 goto configured
 
 :configure_codex
+"%INSTALL_PATH%" %* --brief
+set "SAIAI_EXIT=%ERRORLEVEL%"
+goto configured
+
+:configure_verbose
+if "%PRODUCT%"=="codex" goto configure_codex_verbose
+"%INSTALL_PATH%" init %*
+set "SAIAI_EXIT=%ERRORLEVEL%"
+goto configured
+
+:configure_codex_verbose
 "%INSTALL_PATH%" %*
 set "SAIAI_EXIT=%ERRORLEVEL%"
 
 :configured
 rd /s /q "%TEMP_ROOT%" >nul 2>nul
+if "%VERBOSE%"=="1" exit /b %SAIAI_EXIT%
+if not "%SAIAI_EXIT%"=="0" goto native_failed
+rem The summary names saiai by its full path: this wrapper does not add it to
+rem PATH, and a PATH entry is not safe to expand on a cmd line.
+set SAIAI_COMMAND="%INSTALL_PATH%"
+rem SAIAI_SKIP_START=1 (and only that value) makes saiai init skip the start.
+rem No parenthesized blocks: the install path may contain a parenthesis.
+if "%PRODUCT%"=="codex" goto summary_codex
+if "%SAIAI_SKIP_START%"=="1" goto summary_claude_not_started
+echo Done: Claude Code now goes through the SAIAI local proxy.
+echo Next: run claude
+goto summary_claude_check
+:summary_claude_not_started
+echo Done: Claude Code is set up for the SAIAI local proxy; setup did not start it.
+echo Next: %SAIAI_COMMAND% --environment claude start, then run claude
+:summary_claude_check
+echo Check: %SAIAI_COMMAND% doctor claude    Remove: %SAIAI_COMMAND% uninstall
+exit /b 0
+
+:summary_codex
+if "%SAIAI_SKIP_START%"=="1" (
+  echo Done: Codex is set up for the SAIAI local proxy; setup did not start it.
+) else (
+  echo Done: Codex is set up for the SAIAI local proxy.
+)
+rem `saiai codex` starts the proxy when it is not running.
+echo Next: run %SAIAI_COMMAND% codex
+echo Check: %SAIAI_COMMAND% doctor codex    Remove: %SAIAI_COMMAND% uninstall
+exit /b 0
+
+:native_failed
+echo SAIAI setup failed (saiai exited with %SAIAI_EXIT%). To see every step, run set SAIAI_SETUP_VERBOSE=1 and then the same command again. 1>&2
 exit /b %SAIAI_EXIT%
+
+:verbose_argument
+echo setup.cmd takes no --verbose argument: its arguments go to saiai unchanged. 1>&2
+echo To see every step, run set SAIAI_SETUP_VERBOSE=1 and then the same command again. 1>&2
+goto usage
+
+:failed_early
+if not "%VERBOSE%"=="1" echo To see every step, run set SAIAI_SETUP_VERBOSE=1 and then the same command again. 1>&2
+exit /b 1
 
 :usage
 echo Usage: setup.cmd ^<base_url^> ^<api_key^> 1>&2
 echo    or: setup.cmd init-codex ^<base_url^> ^<api_key^> [--websockets] 1>&2
 echo    or: setup.cmd uninstall [--yes] [--dry-run] [--forget-unknown-environments] 1>&2
+echo Every step is shown with SAIAI_SETUP_VERBOSE=1 set. 1>&2
 exit /b 2
 
 rem The installed client is the only uninstall executor.
@@ -142,4 +239,5 @@ exit /b 1
 del /F /Q "%STAGED_PATH%" >nul 2>nul
 rd /s /q "%TEMP_ROOT%" >nul 2>nul
 echo SAIAI setup failed. 1>&2
+if not "%VERBOSE%"=="1" echo To see every step, run set SAIAI_SETUP_VERBOSE=1 and then the same command again. 1>&2
 exit /b 1

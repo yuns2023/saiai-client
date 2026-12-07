@@ -178,7 +178,8 @@ class InstallerBehaviorTests(unittest.TestCase):
             self.assertEqual(installed.read_bytes(), asset.read_bytes())
             self.assertEqual(
                 log.read_text().splitlines(),
-                ["UPDATED=1", "ARGS=init https://gateway.example.test TEST_ONLY_INSTALLER_KEY"],
+                # The short setup output: init runs with --brief.
+                ["UPDATED=1", "ARGS=init --brief https://gateway.example.test TEST_ONLY_INSTALLER_KEY"],
             )
 
 

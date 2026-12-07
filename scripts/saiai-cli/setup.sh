@@ -7,14 +7,17 @@ set -euo pipefail
 usage() {
   cat >&2 <<'EOF'
 Usage:
-  setup.sh <base_url> <api_key>
-  setup.sh init-codex
-  setup.sh init-codex <base_url> <api_key> [--websockets]
+  setup.sh <base_url> <api_key> [--verbose]
+  setup.sh init-codex [--verbose]
+  setup.sh init-codex <base_url> <api_key> [--websockets] [--verbose]
   setup.sh uninstall [--yes] [--dry-run] [--forget-unknown-environments]
 
 The wrapper checks the release manifest on every run. It downloads the binary
 only when the installed binary differs, then always applies the supplied config.
 Both Claude and Codex setup start or refresh the per-user local proxy service.
+Setup prints a short summary; --verbose (or SAIAI_SETUP_VERBOSE=1) shows
+every step and the full saiai init output. Warnings and errors are always
+shown.
 
 Environment:
   SAIAI_DOWNLOAD_BASE  Flat manifest/asset base URL
@@ -28,6 +31,24 @@ DEFAULT_DOWNLOAD_BASE="https://api.saiai.top/saiai-cli"
 DOWNLOAD_BASE="${SAIAI_DOWNLOAD_BASE:-${DEFAULT_DOWNLOAD_BASE}}"
 DOWNLOAD_BASE="${DOWNLOAD_BASE%/}"
 INSTALL_DIR="${SAIAI_INSTALL_DIR:-${HOME:?HOME is required}/.local/bin}"
+# 1 shows every wrapper step. Uninstall keeps all of its output; setup sets
+# this from --verbose below.
+verbose=1
+
+# A wrapper step, shown only with --verbose.
+detail() {
+  if [ "${verbose}" = 1 ]; then
+    printf '%s\n' "$*" >&2
+  fi
+}
+
+# A line of the short summary (not shown with --verbose, whose full output
+# already says it).
+note() {
+  if [ "${verbose}" = 0 ]; then
+    printf '%s\n' "$*" >&2
+  fi
+}
 
 sha256_file() {
   if command -v sha256sum >/dev/null 2>&1; then
@@ -107,7 +128,7 @@ fetch_release_metadata() {
   local manifest_path="${work}/manifest.json"
   local metadata_path="${work}/asset-metadata"
 
-  echo "Checking SAIAI client release metadata..." >&2
+  detail "Checking SAIAI client release metadata..."
   curl -fsSL --proto '=https,file,http' -o "${manifest_path}" "${DOWNLOAD_BASE}/manifest.json"
 
   select_json_tool
@@ -205,7 +226,7 @@ JS
 # Download the manifest-verified release asset to $1.
 download_release_asset() {
   local destination="$1" actual_size actual_sha256
-  echo "Downloading ${asset}..." >&2
+  detail "Downloading ${asset}..."
   curl -fsSL --proto '=https,file,http' -o "${destination}" "${DOWNLOAD_BASE}/${asset}"
   actual_size="$(wc -c <"${destination}" | tr -d '[:space:]')"
   if [ "${actual_size}" != "${expected_size}" ]; then
@@ -279,6 +300,36 @@ EOF
   exit "${uninstall_status}"
 fi
 
+# --verbose (or SAIAI_SETUP_VERBOSE=1) may appear anywhere; it is the
+# wrapper's own option and is not passed on (saiai init rejects it). The value
+# after --api-key or --base-url is always passed on as given, even when it is
+# --verbose. Without verbose output, saiai init runs with --brief.
+verbose=0
+if [ "${SAIAI_SETUP_VERBOSE:-}" = 1 ]; then
+  verbose=1
+fi
+arguments=()
+value_next=0
+for argument in "$@"; do
+  if [ "${value_next}" = 1 ]; then
+    arguments+=("${argument}")
+    value_next=0
+  elif [ "${argument}" = "--verbose" ]; then
+    verbose=1
+  else
+    arguments+=("${argument}")
+    case "${argument}" in
+      --api-key|--base-url) value_next=1 ;;
+    esac
+  fi
+done
+set -- ${arguments[@]+"${arguments[@]}"}
+if [ "${1:-}" = "uninstall" ]; then
+  # Uninstall has no --verbose (it always shows everything).
+  usage
+  exit 2
+fi
+
 # macOS: setup writes the current user's profile and loads a LaunchAgent in
 # that user's login session; root has neither (`launchctl bootstrap gui/0`
 # fails with "Domain does not support specified action"). Uninstall above may
@@ -294,6 +345,14 @@ if [ "$(uname -s)" = "Darwin" ] && [ "$(id -u 2>/dev/null || printf '%s' "${EUID
     "user signed in to the Mac desktop. Nothing was changed." >&2
   exit 1
 fi
+
+# The short output hides the steps; on a failure, say how to see them.
+failure_hint() {
+  if [ "$1" -ne 0 ] && [ "${verbose}" = 0 ]; then
+    echo "SAIAI setup failed (exit $1). Run the same command with --verbose to see every step." >&2
+  fi
+}
+trap 'failure_hint $?' EXIT
 
 if [ "$#" -eq 1 ] && [ "$1" = "init-codex" ]; then
   codex_mode=1
@@ -334,15 +393,18 @@ JS
     fi
   fi
   if [ -z "${base_url}" ]; then
-    read -r -p "SAIAI Gateway URL [https://api.saiai.top]: " base_url
+    read -r -p "SAIAI Gateway URL [https://api.saiai.top]: " base_url ||
+      { echo "No SAIAI Gateway URL was entered; pass it as: setup.sh init-codex <base_url> <api_key>" >&2; exit 1; }
     base_url="${base_url:-https://api.saiai.top}"
   fi
   if [ -z "${api_key}" ]; then
-    read -r -s -p "SAIAI API key: " api_key
+    read -r -s -p "SAIAI API key: " api_key ||
+      { printf '\n' >&2; echo "No SAIAI API key was entered; pass it as: setup.sh init-codex <base_url> <api_key>" >&2; exit 1; }
     printf '\n' >&2
   fi
   set -- init-codex "${base_url}" "${api_key}"
 elif [ "$#" -lt 2 ]; then
+  trap - EXIT
   usage
   exit 2
 fi
@@ -350,10 +412,12 @@ fi
 temporary="$(mktemp -d)"
 staged_path=""
 cleanup() {
+  local status=$?
   rm -rf -- "${temporary}"
   if [ -n "${staged_path}" ]; then
     rm -f -- "${staged_path}"
   fi
+  failure_hint "${status}"
 }
 trap cleanup EXIT
 
@@ -383,9 +447,10 @@ if [ -f "${install_path}" ]; then
 fi
 
 if [ "${installed_matches}" -eq 1 ]; then
-  echo "SAIAI ${release_version} is already installed; binary download skipped." >&2
+  detail "SAIAI ${release_version} is already installed; binary download skipped."
 else
   binary_updated=1
+  note "Installing SAIAI${release_version:+ ${release_version}} ..."
   download_release_asset "${candidate_path}"
 
   if [ -f "${install_path}" ] && [ ! -e "${backup_path}" ]; then
@@ -395,23 +460,67 @@ else
     fi
     cp -- "${install_path}" "${backup_path}"
     chmod 0755 "${backup_path}"
-    echo "Preserved the previous client at ${backup_path}." >&2
+    detail "Preserved the previous client at ${backup_path}."
   fi
   staged_path="$(mktemp "${INSTALL_DIR}/.saiai.install.XXXXXX")"
   cp -- "${candidate_path}" "${staged_path}"
   chmod 0755 "${staged_path}"
   mv -f -- "${staged_path}" "${install_path}"
   staged_path=""
-  echo "Installed SAIAI ${release_version} at ${install_path}." >&2
+  detail "Installed SAIAI ${release_version} at ${install_path}."
 fi
 
 case ":${PATH:-}:" in
   *":${INSTALL_DIR}:"*) ;;
   *) echo "Add ${INSTALL_DIR} to PATH when you want to run saiai directly." >&2 ;;
 esac
+# The summary says plain saiai only when that runs the program just set up
+# (an older saiai may come first on PATH).
+saiai_command="$(printf '%q' "${install_path}")"
+resolved_saiai="$(command -v saiai 2>/dev/null || true)"
+if [ -n "${resolved_saiai}" ] && [ "${resolved_saiai}" -ef "${install_path}" ]; then
+  saiai_command=saiai
+fi
 
+# saiai init prints only warnings and errors with --brief; the summary below
+# replaces its step-by-step lines. Success is its exit status (set -e), never
+# its output.
+product=claude
 if [ "${1:-}" = "init-codex" ]; then
+  product=codex
+fi
+# --brief goes right after the subcommand: after the user's arguments it
+# could be taken as the value of a trailing --api-key or --base-url.
+if [ "${verbose}" = 0 ]; then
+  if [ "${product}" = codex ]; then
+    set -- init-codex --brief "${@:2}"
+  else
+    set -- --brief "$@"
+  fi
+fi
+if [ "${product}" = codex ]; then
   SAIAI_BINARY_UPDATED="${binary_updated}" "${install_path}" "$@"
 else
   SAIAI_BINARY_UPDATED="${binary_updated}" "${install_path}" init "$@"
+fi
+
+# SAIAI_SKIP_START=1 (and only that value) makes saiai init skip the start.
+if [ "${product}" = codex ]; then
+  if [ "${SAIAI_SKIP_START:-}" = 1 ]; then
+    note "Done: Codex is set up for the SAIAI local proxy; setup did not start it."
+  else
+    note "Done: Codex is set up for the SAIAI local proxy."
+  fi
+  # `saiai codex` starts the proxy when it is not running.
+  note "Next: run ${saiai_command} codex"
+  note "Check: ${saiai_command} doctor codex    Remove: ${saiai_command} uninstall"
+else
+  if [ "${SAIAI_SKIP_START:-}" = 1 ]; then
+    note "Done: Claude Code is set up for the SAIAI local proxy; setup did not start it."
+    note "Next: ${saiai_command} --environment claude start, then run claude"
+  else
+    note "Done: Claude Code now goes through the SAIAI local proxy."
+    note "Next: run claude"
+  fi
+  note "Check: ${saiai_command} doctor claude    Remove: ${saiai_command} uninstall"
 fi

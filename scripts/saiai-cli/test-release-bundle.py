@@ -132,6 +132,10 @@ def main() -> int:
         (claude_dir / "saiai-ca.crt").write_text("old ca", encoding="utf-8")
 
         environment = os.environ.copy()
+        # The default profiles only: an inherited override would point setup
+        # at the caller's own Claude Code / Codex / SAIAI configuration.
+        for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "SAIAI_HOME"):
+            environment.pop(name, None)
         environment.update(
             {
                 "HOME": str(home),
@@ -147,6 +151,22 @@ def main() -> int:
         )
         if first_key in first.stdout or first_key in first.stderr:
             raise AssertionError("wrapper or CLI printed the API key")
+        # The default output is the short summary (saiai init --brief).
+        first_output = first.stdout + first.stderr
+        for expected in (
+            "Installing SAIAI ",
+            "Done: Claude Code is set up for the SAIAI local proxy; setup did not start it.",
+            "Check: ",
+        ):
+            if expected not in first_output:
+                raise AssertionError(f"default setup output lacks {expected!r}:\n{first_output}")
+        for hidden in (
+            "Checking SAIAI client release metadata",
+            "configured Claude Code for local proxy mode",
+            "local proxy start skipped",
+        ):
+            if hidden in first_output:
+                raise AssertionError(f"default setup output shows {hidden!r}:\n{first_output}")
         installed = install / "saiai"
         if installed.read_bytes() != binary.read_bytes():
             raise AssertionError("wrapper did not install the selected binary exactly")
@@ -192,11 +212,14 @@ def main() -> int:
 
         second_key = "TEST_ONLY_REPLACEMENT_KEY"
         second = run_checked(
-            ["bash", str(setup_sh), "https://new-gateway.example.test", second_key],
+            ["bash", str(setup_sh), "https://new-gateway.example.test", second_key, "--verbose"],
             environment,
         )
         if "binary download skipped" not in second.stderr:
             raise AssertionError("same release did not take the no-download path")
+        # --verbose: every step and the full saiai init output, no summary.
+        if "configured Claude Code for local proxy mode" not in second.stdout or "Done:" in second.stderr:
+            raise AssertionError(f"--verbose setup output differs:\n{second.stdout}{second.stderr}")
         settings = json.loads((claude_dir / "settings.json").read_text(encoding="utf-8"))
         if settings["env"].get("CLAUDE_CODE_OAUTH_TOKEN") != second_key:
             raise AssertionError("repeat setup did not replace the API key")

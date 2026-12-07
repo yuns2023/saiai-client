@@ -39,6 +39,194 @@ exit /b 0
     Stop-SaiaiForReplacement -Path $legacy -Product codex
     if (Test-Path $env:SAIAI_WRAPPER_CALLS) { throw 'custom root setup stopped the legacy shared proxy' }
     Write-Host 'Windows wrapper environment routing passed; no real service or network operations'
+
+    # Short and --verbose setup output, in child processes whose console
+    # output is read back. The native client and the user PATH change are
+    # replaced: no real service, registry or network operation.
+    $env:CODEX_HOME = $null
+    $env:CLAUDE_CONFIG_DIR = $null
+    $env:SAIAI_HOME = Join-Path $env:USERPROFILE '.saiai'
+    $powerShell = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+    $escapedWrapper = $WrapperPath.Replace("'", "''")
+    function Invoke-WrapperChild {
+        param([string]$Body, [hashtable]$Environment = @{})
+        $script = @"
+`$ErrorActionPreference = 'Stop'
+. '$escapedWrapper'
+function Add-SaiaiPath { param([string]`$Directory) `$env:Path = "`$Directory;`$env:Path" }
+function Invoke-SaiaiNative {
+    param([string]`$Path, [string[]]`$Arguments)
+    [IO.File]::WriteAllLines(`$env:SAIAI_WRAPPER_CALLS, [string[]]`$Arguments)
+    [Console]::Out.WriteLine('NATIVE_INFO_LINE')
+    return [int]`$env:SAIAI_TEST_EXIT
+}
+$Body
+"@
+        # A script file, not -EncodedCommand: with that, host output arrives
+        # serialized (CLIXML) instead of as the console text a user sees.
+        $scriptPath = Join-Path $temporary ('child-' + [guid]::NewGuid().ToString('N') + '.ps1')
+        [IO.File]::WriteAllText($scriptPath, $script, [Text.Encoding]::UTF8)
+        $startInfo = New-Object Diagnostics.ProcessStartInfo
+        $startInfo.FileName = $powerShell
+        $startInfo.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $scriptPath + '"'
+        $startInfo.UseShellExecute = $false
+        $startInfo.RedirectStandardOutput = $true
+        $startInfo.RedirectStandardError = $true
+        foreach ($name in $Environment.Keys) { $startInfo.EnvironmentVariables[$name] = [string]$Environment[$name] }
+        $process = [Diagnostics.Process]::Start($startInfo)
+        $stderr = $process.StandardError.ReadToEndAsync()
+        $stdout = $process.StandardOutput.ReadToEnd()
+        $process.WaitForExit()
+        $result = [pscustomobject]@{ ExitCode = $process.ExitCode; Output = $stdout; Error = $stderr.Result }
+        $process.Dispose()
+        return $result
+    }
+    function Get-Lines { param([string]$Text) return @($Text -split "`r?`n" | Where-Object { $_ -ne '' }) }
+    function Assert-Lines {
+        param($Actual, [string[]]$Expected, [string]$Message)
+        if ((@($Actual) -join "`n") -cne ($Expected -join "`n")) { throw "$Message`n$(@($Actual) -join "`n")" }
+    }
+
+    # A stop for replacement: -Quiet shows the stop's output only on failure.
+    $stopping = Join-Path $temporary 'stopping.cmd'
+    [IO.File]::WriteAllText($stopping, "@echo off`r`nif `"%~1`"==`"--help`" (`r`n  echo --environment claude codex default`r`n  exit /b 0`r`n)`r`necho STOP_INFO_LINE`r`nexit /b %SAIAI_TEST_STOP_EXIT%`r`n", [Text.Encoding]::ASCII)
+    $escapedStopping = $stopping.Replace("'", "''")
+    $quietStop = Invoke-WrapperChild "Stop-SaiaiForReplacement -Path '$escapedStopping' -Product claude -Quiet" @{ SAIAI_TEST_STOP_EXIT = '0' }
+    if ($quietStop.ExitCode -ne 0 -or $quietStop.Output.Contains('STOP_INFO_LINE') -or $quietStop.Output.Contains('Stopping')) { throw "quiet stop printed its output: $($quietStop.Output)" }
+    $loudStop = Invoke-WrapperChild "Stop-SaiaiForReplacement -Path '$escapedStopping' -Product claude" @{ SAIAI_TEST_STOP_EXIT = '0' }
+    if (-not $loudStop.Output.Contains('STOP_INFO_LINE') -or -not $loudStop.Output.Contains('Stopping only the selected SAIAI environment')) { throw "stop output differs: $($loudStop.Output)" }
+    $failedStop = Invoke-WrapperChild "Stop-SaiaiForReplacement -Path '$escapedStopping' -Product claude -Quiet" @{ SAIAI_TEST_STOP_EXIT = '5' }
+    if ($failedStop.ExitCode -eq 0 -or -not $failedStop.Output.Contains('STOP_INFO_LINE') -or -not $failedStop.Error.Contains('could not be stopped before update (exit 5)')) {
+        throw "failed quiet stop hid its output: $($failedStop.Output) $($failedStop.Error)"
+    }
+
+    # A local release: manifest and a stand-in asset (never run).
+    $bundle = Join-Path $temporary 'bundle'
+    $null = New-Item -ItemType Directory -Path $bundle
+    $assetName = Get-SaiaiAssetName
+    $assetBytes = [Text.Encoding]::ASCII.GetBytes('TEST_ONLY_STAND_IN_ASSET')
+    [IO.File]::WriteAllBytes((Join-Path $bundle $assetName), $assetBytes)
+    $assetHash = (Get-SaiaiSha256 -Path (Join-Path $bundle $assetName))
+    $manifestText = '{"manifest_schema":1,"client_mode":"local-proxy","configuration_schema_version":1,"version":"9.9.9","assets":{"' + $assetName + '":{"sha256":"' + $assetHash + '","size":' + $assetBytes.Length + '}}}'
+    [IO.File]::WriteAllText((Join-Path $bundle 'manifest.json'), $manifestText, [Text.Encoding]::ASCII)
+    $setupEnvironment = @{
+        SAIAI_DOWNLOAD_BASE = ([Uri]$bundle).AbsoluteUri
+        SAIAI_INSTALL_DIR = Join-Path $temporary 'install'
+        SAIAI_TEST_EXIT = '0'
+        SAIAI_SKIP_START = ''
+    }
+    $calls = $env:SAIAI_WRAPPER_CALLS
+    if (Test-Path $calls) { Remove-Item $calls }
+
+    $first = Invoke-WrapperChild "exit (Invoke-Saiai 'https://gateway.example.test' 'TEST_ONLY_KEY')" $setupEnvironment
+    if ($first.ExitCode -ne 0) { throw "default setup failed: $($first.Output) $($first.Error)" }
+    Assert-Lines (Get-Lines ([IO.File]::ReadAllText($calls))) @('init', '--brief', 'https://gateway.example.test', 'TEST_ONLY_KEY') 'default setup did not pass --brief after the subcommand'
+    Assert-Lines (Get-Lines $first.Output) @(
+        'Installing SAIAI 9.9.9 ...',
+        'NATIVE_INFO_LINE',
+        'Done: Claude Code now goes through the SAIAI local proxy.',
+        'Next: run claude',
+        'Check: saiai doctor claude    Remove: saiai uninstall'
+    ) 'unexpected default setup output'
+    if ($first.Error -or $first.Output.Contains('TEST_ONLY_KEY')) { throw "default setup printed an error or the key: $($first.Error)" }
+
+    foreach ($form in @("Invoke-Saiai 'https://gateway.example.test' 'TEST_ONLY_KEY' --verbose", "Invoke-Saiai -Verbose 'https://gateway.example.test' 'TEST_ONLY_KEY'", "Invoke-Saiai '--verbose' 'https://gateway.example.test' 'TEST_ONLY_KEY'")) {
+        $verbose = Invoke-WrapperChild "exit ($form)" $setupEnvironment
+        if ($verbose.ExitCode -ne 0) { throw "$form failed: $($verbose.Output) $($verbose.Error)" }
+        Assert-Lines (Get-Lines ([IO.File]::ReadAllText($calls))) @('init', 'https://gateway.example.test', 'TEST_ONLY_KEY') "$form passed an option on"
+        Assert-Lines (Get-Lines $verbose.Output) @(
+            'Checking SAIAI client release metadata...',
+            'SAIAI 9.9.9 is already installed; binary download skipped.',
+            'NATIVE_INFO_LINE'
+        ) "unexpected $form output"
+    }
+
+    $codex = Invoke-WrapperChild "exit (Invoke-Saiai init-codex 'https://gateway.example.test/v1' 'TEST_ONLY_KEY' --websockets)" $setupEnvironment
+    if ($codex.ExitCode -ne 0) { throw "default Codex setup failed: $($codex.Output) $($codex.Error)" }
+    Assert-Lines (Get-Lines ([IO.File]::ReadAllText($calls))) @('init-codex', '--brief', 'https://gateway.example.test/v1', 'TEST_ONLY_KEY', '--websockets') 'default Codex setup arguments differ'
+    Assert-Lines (Get-Lines $codex.Output) @(
+        'NATIVE_INFO_LINE',
+        'Done: Codex is set up for the SAIAI local proxy.',
+        'Next: run saiai codex',
+        'Check: saiai doctor codex    Remove: saiai uninstall'
+    ) 'unexpected default Codex setup output'
+
+    $notStarted = $setupEnvironment.Clone()
+    $notStarted.SAIAI_SKIP_START = '1'
+    $skipped = Invoke-WrapperChild "exit (Invoke-Saiai 'https://gateway.example.test' 'TEST_ONLY_KEY')" $notStarted
+    Assert-Lines (Get-Lines $skipped.Output) @(
+        'NATIVE_INFO_LINE',
+        'Done: Claude Code is set up for the SAIAI local proxy; setup did not start it.',
+        'Next: saiai --environment claude start, then run claude',
+        'Check: saiai doctor claude    Remove: saiai uninstall'
+    ) 'unexpected SAIAI_SKIP_START=1 setup output'
+
+    # Run as its own process (-File) with the install directory new on PATH:
+    # the console that started it finds saiai only in a new terminal.
+    $standalone = Invoke-WrapperChild "function Add-SaiaiPath { param([string]`$Directory) `$env:Path = `"`$Directory;`$env:Path`"; `$script:SaiaiPathAdded = `$true }`r`n`$script:SaiaiStandalone = `$true`r`nexit (Invoke-Saiai 'https://gateway.example.test' 'TEST_ONLY_KEY')" $notStarted
+    Assert-Lines (Get-Lines $standalone.Output) @(
+        'NATIVE_INFO_LINE',
+        'Done: Claude Code is set up for the SAIAI local proxy; setup did not start it.',
+        'Next: saiai --environment claude start, then run claude  (in a new terminal)',
+        'Check: saiai doctor claude    Remove: saiai uninstall  (in a new terminal)'
+    ) 'unexpected standalone setup output'
+
+    # A failing client: its exit code and how to see every step, no summary.
+    $failing = $setupEnvironment.Clone()
+    $failing.SAIAI_TEST_EXIT = '7'
+    $failed = Invoke-WrapperChild "exit (Invoke-Saiai 'https://gateway.example.test' 'TEST_ONLY_KEY')" $failing
+    if ($failed.ExitCode -ne 7 -or $failed.Output.Contains('Done:') -or -not $failed.Error.Contains('SAIAI setup failed (saiai exited with 7). Run the same command with --verbose to see every step.')) {
+        throw "failed default setup output differs: $($failed.Output) $($failed.Error)"
+    }
+    $failedVerbose = Invoke-WrapperChild "exit (Invoke-Saiai 'https://gateway.example.test' 'TEST_ONLY_KEY' --verbose)" $failing
+    if ($failedVerbose.ExitCode -ne 7 -or $failedVerbose.Error.Contains('SAIAI setup failed')) { throw "failed --verbose setup output differs: $($failedVerbose.Error)" }
+
+    # Usage errors fail (Write-Error under Stop, as before: exit 1), with
+    # -Verbose / --verbose and uninstall included, before anything is
+    # downloaded or run.
+    if (Test-Path $calls) { Remove-Item $calls }
+    foreach ($form in @("Invoke-Saiai 'https://gateway.example.test'", "Invoke-Saiai '--verbose' uninstall --yes", "Invoke-Saiai -Verbose uninstall --dry-run")) {
+        $usage = Invoke-WrapperChild "exit ($form)" $setupEnvironment
+        if ($usage.ExitCode -eq 0 -or -not $usage.Error.Contains('Usage: Invoke-Saiai') -or (Test-Path $calls)) { throw "$form usage differs: $($usage.ExitCode) $($usage.Output) $($usage.Error)" }
+    }
+
+    # The value after --api-key / --base-url is passed on as given, even when
+    # it reads --verbose (and it does not turn on verbose output).
+    $role = Invoke-WrapperChild "exit (Invoke-Saiai --base-url '--verbose' --api-key '--verbose')" $setupEnvironment
+    Assert-Lines (Get-Lines ([IO.File]::ReadAllText($calls))) @('init', '--brief', '--base-url', '--verbose', '--api-key', '--verbose') 'option values were not passed on as given'
+    if (-not $role.Output.Contains('Done:')) { throw "option value --verbose turned on verbose output: $($role.Output)" }
+
+    # SAIAI_SETUP_VERBOSE=1 is the same as --verbose.
+    $environmentVerbose = $setupEnvironment.Clone()
+    $environmentVerbose.SAIAI_SETUP_VERBOSE = '1'
+    $byEnvironment = Invoke-WrapperChild "exit (Invoke-Saiai 'https://gateway.example.test' 'TEST_ONLY_KEY')" $environmentVerbose
+    Assert-Lines (Get-Lines ([IO.File]::ReadAllText($calls))) @('init', 'https://gateway.example.test', 'TEST_ONLY_KEY') 'SAIAI_SETUP_VERBOSE=1 passed --brief'
+    if (-not $byEnvironment.Output.Contains('Checking SAIAI client release metadata...') -or $byEnvironment.Output.Contains('Done:')) { throw "SAIAI_SETUP_VERBOSE=1 output differs: $($byEnvironment.Output)" }
+
+    # saiai not found on PATH (or another one first): the summary names the
+    # installed program by its path.
+    $byPath = Invoke-WrapperChild "function Add-SaiaiPath { param([string]`$Directory) }`r`nexit (Invoke-Saiai 'https://gateway.example.test' 'TEST_ONLY_KEY')" $setupEnvironment
+    $installedPath = Join-Path $setupEnvironment.SAIAI_INSTALL_DIR 'saiai.exe'
+    if (-not $byPath.Output.Contains("Check: & '$installedPath' doctor claude    Remove: & '$installedPath' uninstall")) { throw "summary without saiai on PATH differs: $($byPath.Output)" }
+
+    # A failure before the release check (unsupported architecture) also says
+    # how to see every step.
+    $otherMachine = $setupEnvironment.Clone()
+    $otherMachine.PROCESSOR_ARCHITECTURE = 'TEST_ONLY_ARCH'
+    $otherMachine.PROCESSOR_ARCHITEW6432 = ''
+    $unsupported = Invoke-WrapperChild "exit (Invoke-Saiai 'https://gateway.example.test' 'TEST_ONLY_KEY')" $otherMachine
+    if ($unsupported.ExitCode -eq 0 -or -not $unsupported.Error.Contains('Unsupported Windows architecture') -or -not $unsupported.Error.Contains('Run the same command with --verbose to see every step.')) {
+        throw "unsupported architecture output differs: $($unsupported.Output) $($unsupported.Error)"
+    }
+
+    # A failed download: the error and the hint.
+    $missing = $setupEnvironment.Clone()
+    $missing.SAIAI_DOWNLOAD_BASE = ([Uri](Join-Path $temporary 'missing')).AbsoluteUri
+    $unreachable = Invoke-WrapperChild "exit (Invoke-Saiai 'https://gateway.example.test' 'TEST_ONLY_KEY')" $missing
+    if ($unreachable.ExitCode -eq 0 -or -not $unreachable.Error.Contains('Run the same command with --verbose to see every step.')) {
+        throw "failed download hid the hint: $($unreachable.Output) $($unreachable.Error)"
+    }
+    Write-Host 'Windows wrapper short and --verbose output passed; no real service or network operations'
 }
 finally {
     foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
