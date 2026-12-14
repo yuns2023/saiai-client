@@ -11,6 +11,9 @@
 #        kernel-candidate.sh run <AITP checkout>
 #        kernel-candidate.sh report
 #          prints the source-contract pin report of a run; exits 1 if any
+#        kernel-candidate.sh classify <cargo test log>
+#          exits 0 if only the source-contract target failed (tested by
+#          test-kernel-candidate.py)
 #
 # Environment:
 #   AITP_TEST_FOREIGN_NAMES  required by the kernel's tests (saiai)
@@ -20,17 +23,19 @@
 #
 # `run` copies the committed tree of the AITP checkout's HEAD (git archive:
 # no build output, no untracked file) over tools/saiai-cli/kernel, then
-#   1. updates only the workspace's own entries in tools/saiai-cli/Cargo.lock
-#      (`cargo update --workspace`: the proxy-cli version, and packages a new
-#      kernel dependency needs; every package already locked keeps its
-#      version) and prints what changed;
+#   1. runs `cargo update --workspace` on tools/saiai-cli/Cargo.lock: it
+#      moves the workspace's own entries (the proxy-cli version) and adds,
+#      removes or replaces third-party packages only where the candidate's
+#      requirements force it (a new dependency, a raised minimum version);
+#      every third-party change is listed as a warning and in the summary;
 #   2. compares the kernel's dependency closure in AITP's and this lock file
 #      (check-kernel-submodule.py's check_locks; a warning: a dependency
 #      change is made in AITP first, this lock follows on the bump);
 #   3. runs scan-kernel-names.py over the candidate (fails);
 #   4. `cargo test --locked --no-fail-fast --workspace`, without and with
 #      the `contract` feature. The build and every test target must pass,
-#      except saiai_source_contract: it pins which kernel file holds which
+#      except `-p saiai --test saiai_source_contract` (that exact target, by
+#      Cargo's final failure summary; see classify): it pins which kernel file holds which
 #      code and text, so a kernel refactor or new user-facing text fails it
 #      by design. Its failures go to the pin report, with a regenerated
 #      brand_text_golden.txt, for `report`.
@@ -48,7 +53,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 AITP_URL="https://github.com/2742zdz/AITP"
 KERNEL="tools/saiai-cli/kernel"
 WORKSPACE="tools/saiai-cli"
-PIN_TARGETS="source_contract"
+PIN_TARGET="-p saiai --test saiai_source_contract"
+PIN_TARGET_SOURCE="tests/saiai_source_contract.rs"
 
 summary() {
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
@@ -94,6 +100,70 @@ PY
   } >> "$OUT/source-pins.md"
 }
 
+# Decides whether a failed `cargo test --no-fail-fast` run failed only in
+# the source-contract target. Only Cargo's final summary counts ("error: N
+# target(s) failed:" followed by one rerun argument per target); exits 0 only
+# if that summary is present, lists exactly N targets, and every one is
+# exactly `-p saiai --test saiai_source_contract`. Anything else (no or an
+# incomplete summary, another target, a build error) exits 1: the run keeps
+# Cargo's failure. Appends the pin target's failed tests to the report.
+cmd_classify() {
+  local log="$1" label="$2"
+  python3 - "$log" "$PIN_TARGET" "$PIN_TARGET_SOURCE" "$label" "$OUT/source-pins.md" <<'PY'
+import re, sys
+log, allowed, source, label, report = sys.argv[1:6]
+ansi = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+lines = [ansi.sub("", line) for line in open(log, encoding="utf-8", errors="replace").read().splitlines()]
+starts = [i for i, line in enumerate(lines) if re.fullmatch(r"error: \d+ targets? failed:", line)]
+if not starts:
+    print(f"failed targets ({label}): Cargo's failure summary is missing; keeping the failure")
+    sys.exit(1)
+start = starts[-1]
+count = int(re.fullmatch(r"error: (\d+) targets? failed:", lines[start]).group(1))
+targets = []
+for line in lines[start + 1:]:
+    match = re.fullmatch(r"    `([^`]+)`", line)
+    if match is None:
+        break
+    targets.append(match.group(1))
+if count < 1 or len(targets) != count:
+    print(f"failed targets ({label}): Cargo reports {count}, the summary lists {targets}; keeping the failure")
+    sys.exit(1)
+others = [target for target in targets if target != allowed]
+print(f"failed targets ({label}): {targets}; not the source-contract target: {others}")
+# The pin target's failed tests and their panic messages (shortened).
+body, current = [], None
+for line in lines:
+    running = re.match(r"\s+(?:Running (?:unittests )?|Doc-tests )(\S+)", line)
+    if running:
+        current = running.group(1)
+        continue
+    if current == source:
+        body.append(line)
+failed = [m.group(1) for l in body if (m := re.fullmatch(r"test (\S+) \.\.\. FAILED", l))]
+if allowed in targets and failed:
+    with open(report, "a", encoding="utf-8") as out:
+        out.write(f"### Source-contract pins: `{source}` ({label})\n\n")
+        out.write("Failed: " + ", ".join(f"`{name}`" for name in failed) + "\n\n```\n")
+        for name in failed:
+            try:
+                at = body.index(f"---- {name} stdout ----")
+            except ValueError:
+                continue
+            block = []
+            for l in body[at + 1:]:
+                if l.startswith("---- ") or l == "failures:":
+                    break
+                block.append(l)
+            block = [l for l in block if l.strip()]
+            if len(block) > 12:
+                block = block[:12] + [f"... ({len(block) - 12} more lines)"]
+            out.write(f"{name}:\n" + "\n".join("  " + l for l in block) + "\n")
+        out.write("```\n\n")
+sys.exit(1 if others else 0)
+PY
+}
+
 # Runs the workspace tests. A failure confined to the source-contract target
 # is reported in $OUT/source-pins.md and does not fail the run; a build
 # failure or a failure of any other target does.
@@ -117,55 +187,7 @@ run_tests() {
     return 0
   fi
   regenerate_golden "$log"
-  if python3 - "$log" "$PIN_TARGETS" "$label" "$OUT/source-pins.md" <<'PY'
-import re, sys
-log, pattern, label, report = sys.argv[1:5]
-lines = open(log, encoding="utf-8", errors="replace").read().splitlines()
-pin = re.compile(pattern)
-# Failed targets, as cargo names them for a rerun (one target: "error: test
-# failed, to rerun pass `-p x --test y`"; several: indented after "error: N
-# targets failed:").
-targets = []
-for line in lines:
-    match = re.fullmatch(r"\s*(?:error: test failed, to rerun pass )?`(-p [^`]+)`\s*", line)
-    if match and match.group(1) not in targets:
-        targets.append(match.group(1))
-pins = [t for t in targets if re.search(r"--test \S+$", t) and pin.search(t.split()[-1])]
-others = [t for t in targets if t not in pins]
-# Each pin target's failed tests and their panic messages (shortened).
-sections, current = {}, None
-for line in lines:
-    running = re.match(r"\s+(?:Running (?:unittests )?|Doc-tests )(\S+)", line)
-    if running:
-        current = running.group(1)
-        continue
-    if current and pin.search(current):
-        sections.setdefault(current, []).append(line)
-with open(report, "a", encoding="utf-8") as out:
-    for path, body in sections.items():
-        failed = [m.group(1) for l in body if (m := re.fullmatch(r"test (\S+) \.\.\. FAILED", l))]
-        if not failed:
-            continue
-        out.write(f"### Source-contract pins: `{path}` ({label})\n\n")
-        out.write("Failed: " + ", ".join(f"`{name}`" for name in failed) + "\n\n```\n")
-        for name in failed:
-            try:
-                at = body.index(f"---- {name} stdout ----")
-            except ValueError:
-                continue
-            block = []
-            for l in body[at + 1:]:
-                if l.startswith("---- ") or l == "failures:":
-                    break
-                block.append(l)
-            block = [l for l in block if l.strip()]
-            if len(block) > 12:
-                block = block[:12] + [f"... ({len(block) - 12} more lines)"]
-            out.write(f"{name}:\n" + "\n".join("  " + l for l in block) + "\n")
-        out.write("```\n\n")
-print(f"failed targets ({label}): source-contract pins {pins}, others {others}")
-sys.exit(0 if targets and not others else 1)
-PY
+  if cmd_classify "$log" "$label"
   then
     echo "::warning::only the source-contract pins failed ($label); the build and the other $ran passing test(s) are fine"
     summary "- $label: build and behavior tests passed ($ran test(s)); source-contract pins failed (see the informational step)"
@@ -202,7 +224,7 @@ cmd_fetch() {
   local ref="$1" dir="$2"
   [ ! -e "$dir" ] || die "$dir already exists"
   git init -q "$dir"
-  GIT_TERMINAL_PROMPT=0 git -C "$dir" -c credential.helper= fetch -q --depth 1 --no-tags "$AITP_URL" "$ref" \
+  GIT_TERMINAL_PROMPT=0 git -C "$dir" -c credential.helper= fetch -q --depth 1 --no-tags -- "$AITP_URL" "$ref" \
     || die "cannot fetch $ref from $AITP_URL"
   git -C "$dir" checkout -q --detach FETCH_HEAD
   git -C "$dir" log -1 --format="AITP $ref = %H (%cI) %s"
@@ -253,11 +275,34 @@ before = packages(subprocess.run(["git", "-C", root, "show", f"HEAD:{path}"], ch
                                  capture_output=True, text=True).stdout)
 after = packages(open(f"{root}/{path}", encoding="utf-8").read())
 local = sorted(f"{n} {v}" for n, v, s in after - before if s is None)
-added = sorted(f"{n} {v}" for n, v, s in after - before if s is not None)
-removed = sorted(f"{n} {v}" for n, v, s in before - after if s is not None)
+def third_party(found):
+    versions = {}
+    for n, v, s in found:
+        if s is not None:
+            versions.setdefault(n, set()).add(v)
+    return versions
+old, new = third_party(before), third_party(after)
+changes = []
+for name in sorted(set(old) | set(new)):
+    gone, came = sorted(old.get(name, set()) - new.get(name, set())), sorted(new.get(name, set()) - old.get(name, set()))
+    if gone and came:
+        changes.append(f"{name} {', '.join(gone)} -> {', '.join(came)}")
+    elif came:
+        changes.append(f"{name} {', '.join(came)} (added)")
+    elif gone:
+        changes.append(f"{name} {', '.join(gone)} (removed)")
 print(f"lock: workspace entries now {local or 'unchanged'}")
-if added or removed:
-    print(f"::warning::the candidate changes third-party packages in Cargo.lock: added {added}, removed {removed}")
+lines = [f"- lock, workspace entries: {', '.join(local) or 'unchanged'}"]
+if changes:
+    print("::warning::the candidate changes third-party packages in Cargo.lock: " + "; ".join(changes))
+    lines.append("- lock, third-party packages changed by `cargo update --workspace`:")
+    lines += [f"  - {change}" for change in changes]
+else:
+    lines.append("- lock, third-party packages: unchanged")
+import os
+if os.environ.get("GITHUB_STEP_SUMMARY"):
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+        summary.write("\n".join(lines) + "\n")
 PY
 
   # 2. The kernel's dependency closure in both lock files (a warning).
@@ -307,6 +352,10 @@ case "${1:-}" in
     ;;
   report)
     cmd_report
+    ;;
+  classify)
+    [ "$#" -eq 2 ] || die "usage: $0 classify <cargo test log>"
+    cmd_classify "$2" "classify"
     ;;
   *)
     die "usage: $0 fetch <ref> <directory> | place <AITP checkout> | run <AITP checkout> | report"

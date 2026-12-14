@@ -28,6 +28,7 @@ on:
     paths:
       - .github/workflows/kernel-candidate.yml
       - scripts/saiai-cli/kernel-candidate.sh
+      - scripts/saiai-cli/test-kernel-candidate.py
 
 permissions:
   contents: read
@@ -68,11 +69,15 @@ jobs:
         with:
           toolchain: '1.97.0'
 
+      # Restores the everyday CI cache of this workspace, never saves:
+      # candidate kernel code must not reach a cache other jobs restore.
       - uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2
         with:
           workspaces: tools/saiai-cli -> target
-          key: kernel-candidate
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: false
+
+      - name: Test the failure classification
+        run: python3 scripts/saiai-cli/test-kernel-candidate.py
 
       - name: Build and test against the AITP candidate
         run: bash scripts/saiai-cli/kernel-candidate.sh run "$RUNNER_TEMP/aitp"
