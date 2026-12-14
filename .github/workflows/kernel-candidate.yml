@@ -1,0 +1,96 @@
+name: Kernel candidate
+
+# Builds and tests this workspace against an AITP commit other than the
+# pinned submodule (a branch, tag or full commit of AITP; weekly: AITP main),
+# so a kernel change that breaks SAIAI shows up before the gitlink moves.
+# Informational: not a required check, and nothing here moves the gitlink or
+# replaces check-kernel-submodule.py on the bump PR.
+#
+# The job fails on a build failure or a failed behavior test. The
+# source-contract pins (saiai_source_contract: which kernel file holds which
+# code and text, and the text golden) change by design on kernel refactors
+# and new user-facing text; their failures are reported by a separate step
+# that never fails the job, with the regenerated golden as an artifact.
+# See scripts/saiai-cli/kernel-candidate.sh.
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_ref:
+        description: AITP branch, tag or full commit SHA
+        required: true
+        default: main
+  schedule:
+    - cron: '23 4 * * 1'
+  # Only to test changes to this job itself (against AITP main).
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/kernel-candidate.yml
+      - scripts/saiai-cli/kernel-candidate.sh
+      - scripts/saiai-cli/test-kernel-candidate.py
+
+permissions:
+  contents: read
+
+env:
+  AITP_TEST_FOREIGN_NAMES: saiai
+
+concurrency:
+  group: kernel-candidate-${{ github.ref }}-${{ inputs.kernel_ref || 'main' }}
+  cancel-in-progress: true
+
+jobs:
+  kernel-candidate:
+    name: Kernel candidate (informational)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      KERNEL_CANDIDATE_OUT: ${{ github.workspace }}/kernel-candidate-out
+    steps:
+      # The submodule is replaced by the candidate below.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # In place before the cache step reads the workspace (cargo metadata).
+      - name: Fetch the AITP candidate
+        env:
+          KERNEL_REF: ${{ inputs.kernel_ref || 'main' }}
+        run: |
+          bash scripts/saiai-cli/kernel-candidate.sh fetch "$KERNEL_REF" "$RUNNER_TEMP/aitp"
+          bash scripts/saiai-cli/kernel-candidate.sh place "$RUNNER_TEMP/aitp"
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30
+        with:
+          toolchain: '1.97.0'
+
+      # Restores the everyday CI cache of this workspace, never saves:
+      # candidate kernel code must not reach a cache other jobs restore.
+      - uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2
+        with:
+          workspaces: tools/saiai-cli -> target
+          save-if: false
+
+      - name: Test the failure classification
+        run: python3 scripts/saiai-cli/test-kernel-candidate.py
+
+      - name: Build and test against the AITP candidate
+        run: bash scripts/saiai-cli/kernel-candidate.sh run "$RUNNER_TEMP/aitp"
+
+      # Warnings and the job summary only; never fails the job.
+      - name: Source-contract pins (informational; change on kernel refactors and new text)
+        if: success() || failure()
+        run: bash scripts/saiai-cli/kernel-candidate.sh report || true
+
+      - name: Upload the pin report and the regenerated text golden
+        if: (success() || failure()) && hashFiles('kernel-candidate-out/**') != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: kernel-candidate-pins
+          path: kernel-candidate-out/
+          retention-days: 14
