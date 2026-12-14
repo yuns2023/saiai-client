@@ -4,7 +4,7 @@ set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Only this script chooses the wrapper's PATH (see run_setup).
-unset SAIAI_TEST_PATH
+unset SAIAI_TEST_PATH SAIAI_TEST_INSTALL_DIR
 temporary="$(mktemp -d)"
 trap 'rm -rf "${temporary}"' EXIT
 
