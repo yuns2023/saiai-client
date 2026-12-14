@@ -254,8 +254,43 @@ if [ "${1:-}" = "uninstall" ]; then
         ;;
     esac
   done
+  # The native client also removes the directory it runs from. A client found
+  # only on PATH may be another install of this account, so use it only for
+  # the account's own HOME with no install directory override: a redirected
+  # HOME or SAIAI_INSTALL_DIR (tests, sandboxes) must not reach it.
+  path_candidate="$(command -v saiai 2>/dev/null || true)"
+  if [ -n "${path_candidate}" ]; then
+    account_home=""
+    account_user="$(id -un 2>/dev/null || true)"
+    case "${account_user}" in
+      ''|-*|*[!A-Za-z0-9._-]*) ;;
+      *) eval "account_home=~${account_user}" ;;
+    esac
+    # An unknown user leaves "~name" unexpanded: only an absolute directory
+    # from the password database counts, compared as the same directory.
+    case "${account_home}" in
+      /*) ;;
+      *) account_home="" ;;
+    esac
+    if [ -n "${SAIAI_INSTALL_DIR:-}" ] || [ -z "${account_home}" ] ||
+      [ ! -d "${account_home}" ] || [ ! -d "${HOME}" ] ||
+      [ ! "${HOME}" -ef "${account_home}" ]; then
+      # Quiet when PATH names a candidate that is tried anyway.
+      path_listed=0
+      for known in ${SAIAI_INSTALL_DIR:+"${SAIAI_INSTALL_DIR}/saiai"} "${HOME}/.local/bin/saiai"; do
+        if [ "${path_candidate}" -ef "${known}" ]; then
+          path_listed=1
+          break
+        fi
+      done
+      if [ "${path_listed}" = 0 ]; then
+        echo "Not using ${path_candidate} from PATH: HOME or SAIAI_INSTALL_DIR is overridden, or the account's home could not be checked." >&2
+      fi
+      path_candidate=""
+    fi
+  fi
   executor=""
-  for candidate in ${SAIAI_INSTALL_DIR:+"${SAIAI_INSTALL_DIR}/saiai"} "${HOME}/.local/bin/saiai" "$(command -v saiai 2>/dev/null || true)"; do
+  for candidate in ${SAIAI_INSTALL_DIR:+"${SAIAI_INSTALL_DIR}/saiai"} "${HOME}/.local/bin/saiai" "${path_candidate}"; do
     if [ -n "${candidate}" ] && [ -f "${candidate}" ] && [ -x "${candidate}" ] &&
       probe="$("${candidate}" uninstall --dry-run --yes "$@" 2>/dev/null </dev/null)"; then
       case $'\n'"${probe}"$'\n' in
