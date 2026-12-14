@@ -266,19 +266,25 @@ if [ "${1:-}" = "uninstall" ]; then
       ''|-*|*[!A-Za-z0-9._-]*) ;;
       *) eval "account_home=~${account_user}" ;;
     esac
-    account_home="$(cd -P -- "${account_home:-/nonexistent}" 2>/dev/null && pwd -P || true)"
-    current_home="$(cd -P -- "${HOME}" 2>/dev/null && pwd -P || true)"
+    # An unknown user leaves "~name" unexpanded: only an absolute directory
+    # from the password database counts, compared as the same directory.
+    case "${account_home}" in
+      /*) ;;
+      *) account_home="" ;;
+    esac
     if [ -n "${SAIAI_INSTALL_DIR:-}" ] || [ -z "${account_home}" ] ||
-      [ "${current_home}" != "${account_home}" ]; then
-      path_dir="$(cd -P -- "$(dirname -- "${path_candidate}")" 2>/dev/null && pwd -P || true)"
-      for known_dir in ${SAIAI_INSTALL_DIR:+"${SAIAI_INSTALL_DIR}"} "${HOME}/.local/bin"; do
-        if [ "${path_dir}" = "$(cd -P -- "${known_dir}" 2>/dev/null && pwd -P || true)" ]; then
-          path_dir=""
+      [ ! -d "${account_home}" ] || [ ! -d "${HOME}" ] ||
+      [ ! "${HOME}" -ef "${account_home}" ]; then
+      # Quiet when PATH names a candidate that is tried anyway.
+      path_listed=0
+      for known in ${SAIAI_INSTALL_DIR:+"${SAIAI_INSTALL_DIR}/saiai"} "${HOME}/.local/bin/saiai"; do
+        if [ "${path_candidate}" -ef "${known}" ]; then
+          path_listed=1
           break
         fi
       done
-      if [ -n "${path_dir}" ]; then
-        echo "Not using ${path_candidate} from PATH: HOME or SAIAI_INSTALL_DIR is overridden." >&2
+      if [ "${path_listed}" = 0 ]; then
+        echo "Not using ${path_candidate} from PATH: HOME or SAIAI_INSTALL_DIR is overridden, or the account's home could not be checked." >&2
       fi
       path_candidate=""
     fi

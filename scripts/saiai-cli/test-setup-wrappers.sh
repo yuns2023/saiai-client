@@ -3,16 +3,8 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# Never let the wrapper reach a real SAIAI client: an uninstall test that
-# fell through to one ran a real `uninstall --yes` and deleted it.
-sanitized_path=""
-IFS=: read -r -a path_entries <<<"${PATH}"
-for entry in "${path_entries[@]}"; do
-  if [ -n "${entry}" ] && [ ! -e "${entry}/saiai" ]; then
-    sanitized_path="${sanitized_path:+${sanitized_path}:}${entry}"
-  fi
-done
-export PATH="${sanitized_path}"
+# Only this script chooses the wrapper's PATH (see run_setup).
+unset SAIAI_TEST_PATH
 temporary="$(mktemp -d)"
 trap 'rm -rf "${temporary}"' EXIT
 
@@ -98,6 +90,13 @@ esac
 SH
 chmod +x "${fake_bin}/curl"
 
+# Shadows any real SAIAI client on PATH. An uninstall case that once fell
+# through to `command -v saiai` ran the developer's real client with
+# `uninstall --yes` and deleted it; every run of this guard is a failure.
+path_guard_log="${temporary}/path-guard-invoked"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"%s"\nexit 1\n' "${path_guard_log}" >"${fake_bin}/saiai"
+chmod +x "${fake_bin}/saiai"
+
 run_setup() {
   rm -f "${output}" "${invoked}"
   local scope_environment=()
@@ -109,7 +108,7 @@ run_setup() {
     SAIAI_HOME="${home}/.saiai" \
     PATH="${SAIAI_TEST_PATH:-${fake_bin}:${PATH}}" \
     SAIAI_DOWNLOAD_BASE="https://download.example.test/client" \
-    SAIAI_INSTALL_DIR="${install_dir}" \
+    SAIAI_INSTALL_DIR="${SAIAI_TEST_INSTALL_DIR-${install_dir}}" \
     SAIAI_TEST_FIXTURES="${fixtures}" \
     SAIAI_TEST_BINARY_INVOKED="${invoked}" \
     SAIAI_TEST_CURL_LOG="${curl_log}" \
@@ -632,8 +631,24 @@ fi
 unset SAIAI_TEST_CURL_FAIL
 test ! -e "${outside_log}"
 test ! -e "${invoked}"
-grep -Fq "Not using ${outside_bin}/saiai from PATH: HOME or SAIAI_INSTALL_DIR is overridden." "${output}"
+grep -Fq "Not using ${outside_bin}/saiai from PATH: HOME or SAIAI_INSTALL_DIR is overridden" "${output}"
 grep -Fq 'Could not download a SAIAI client that supports uninstall' "${output}"
 test -x "${outside_bin}/saiai"
+# The same with only HOME redirected (empty SAIAI_INSTALL_DIR means unset).
+export SAIAI_TEST_CURL_FAIL=1
+if SAIAI_TEST_INSTALL_DIR="" SAIAI_TEST_PATH="${outside_bin}:${fake_bin}:${PATH}" run_setup uninstall --yes; then
+  echo "wrapper used a client from PATH with only HOME redirected" >&2
+  exit 1
+fi
+unset SAIAI_TEST_CURL_FAIL
+test ! -e "${outside_log}"
+test ! -e "${invoked}"
+grep -Fq "Not using ${outside_bin}/saiai from PATH: HOME or SAIAI_INSTALL_DIR is overridden" "${output}"
+
+if [ -e "${path_guard_log}" ]; then
+  echo "the wrapper ran a SAIAI client found on PATH:" >&2
+  cat "${path_guard_log}" >&2
+  exit 1
+fi
 
 echo "SAIAI local-proxy wrapper checks passed"
