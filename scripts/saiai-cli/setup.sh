@@ -254,8 +254,37 @@ if [ "${1:-}" = "uninstall" ]; then
         ;;
     esac
   done
+  # The native client also removes the directory it runs from. A client found
+  # only on PATH may be another install of this account, so use it only for
+  # the account's own HOME with no install directory override: a redirected
+  # HOME or SAIAI_INSTALL_DIR (tests, sandboxes) must not reach it.
+  path_candidate="$(command -v saiai 2>/dev/null || true)"
+  if [ -n "${path_candidate}" ]; then
+    account_home=""
+    account_user="$(id -un 2>/dev/null || true)"
+    case "${account_user}" in
+      ''|-*|*[!A-Za-z0-9._-]*) ;;
+      *) eval "account_home=~${account_user}" ;;
+    esac
+    account_home="$(cd -P -- "${account_home:-/nonexistent}" 2>/dev/null && pwd -P || true)"
+    current_home="$(cd -P -- "${HOME}" 2>/dev/null && pwd -P || true)"
+    if [ -n "${SAIAI_INSTALL_DIR:-}" ] || [ -z "${account_home}" ] ||
+      [ "${current_home}" != "${account_home}" ]; then
+      path_dir="$(cd -P -- "$(dirname -- "${path_candidate}")" 2>/dev/null && pwd -P || true)"
+      for known_dir in ${SAIAI_INSTALL_DIR:+"${SAIAI_INSTALL_DIR}"} "${HOME}/.local/bin"; do
+        if [ "${path_dir}" = "$(cd -P -- "${known_dir}" 2>/dev/null && pwd -P || true)" ]; then
+          path_dir=""
+          break
+        fi
+      done
+      if [ -n "${path_dir}" ]; then
+        echo "Not using ${path_candidate} from PATH: HOME or SAIAI_INSTALL_DIR is overridden." >&2
+      fi
+      path_candidate=""
+    fi
+  fi
   executor=""
-  for candidate in ${SAIAI_INSTALL_DIR:+"${SAIAI_INSTALL_DIR}/saiai"} "${HOME}/.local/bin/saiai" "$(command -v saiai 2>/dev/null || true)"; do
+  for candidate in ${SAIAI_INSTALL_DIR:+"${SAIAI_INSTALL_DIR}/saiai"} "${HOME}/.local/bin/saiai" "${path_candidate}"; do
     if [ -n "${candidate}" ] && [ -f "${candidate}" ] && [ -x "${candidate}" ] &&
       probe="$("${candidate}" uninstall --dry-run --yes "$@" 2>/dev/null </dev/null)"; then
       case $'\n'"${probe}"$'\n' in
