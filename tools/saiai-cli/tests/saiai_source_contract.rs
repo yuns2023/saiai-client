@@ -334,118 +334,289 @@ fn saiai_environment_variable_inventory_is_frozen() {
 
 // ------------------------------------------------ kernel interface lookups
 //
-// The pins below name kernel functions, types and literals, never the kernel
-// file that holds them: AITP may move code between files and modules freely
+// The pins below name kernel functions, types, modules and literals, never
+// the kernel file that holds them: AITP may move code between files freely
 // (a refactor), while the values and the call sites stay pinned.
 
 /// Production sources by owner, as in [`cli_sources`]: the kernel's (below
 /// `kernel/src`) and the SAIAI program's. Kernel files that hold only tests
-/// are left out (`cli_sources` already skips `*_tests.*`; a `tests.rs` or a
-/// file below a `tests` directory is the body of a `#[cfg(test)] mod`), so
+/// are left out: `cli_sources` skips `*_tests.*`, and `read` drops every
+/// file declared by a `#[cfg(test)] mod name;` (and what those declare), so
 /// a name found in `kernel` is production code.
 struct ProductionSources {
     kernel: BTreeMap<String, String>,
     program: BTreeMap<String, String>,
-    /// `kernel`'s texts with whitespace collapsed (see `collapse_whitespace`).
-    kernel_collapsed: Vec<String>,
+    /// The module name each kernel file defines (see `module_declarations`).
+    modules: BTreeMap<String, String>,
+    /// `kernel`'s texts as the pins compare them (see `comparable`).
+    kernel_comparable: BTreeMap<String, String>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+/// Where a contract literal must be.
+#[derive(Clone, Copy)]
 enum Home {
     /// Any kernel production source.
     Kernel,
+    /// The kernel function with this key (see `kernel_functions`), or one
+    /// it calls directly (see `function_contains`).
+    Function(&'static str),
     /// This SAIAI program source (below `tools/saiai-cli/src`).
     Program(&'static str),
 }
-use Home::{Kernel, Program};
+use Home::{Function, Kernel, Program};
 
 impl std::fmt::Debug for Home {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Kernel => write!(formatter, "the kernel's production sources"),
+            Function(key) => write!(formatter, "kernel fn {key}"),
             Program(file) => write!(formatter, "tools/saiai-cli/src/{file}"),
         }
     }
 }
 
 impl Home {
-    /// How often `needle` occurs in this home's production text, whitespace
-    /// runs compared as one space.
-    fn count(self, sources: &ProductionSources, needle: &str) -> usize {
-        let needle = collapse_whitespace(needle);
+    fn contains(self, sources: &ProductionSources, needle: &str) -> bool {
         match self {
             Kernel => sources
-                .kernel_collapsed
+                .kernel_comparable
                 .iter()
-                .map(|text| text.matches(&needle).count())
-                .sum(),
-            Program(file) => collapse_whitespace(
+                .any(|(file, text)| text.contains(&comparable(file, needle))),
+            Function(key) => sources.function_contains(key, &[needle]),
+            Program(file) => comparable(
+                file,
                 sources
                     .program
                     .get(file)
                     .unwrap_or_else(|| panic!("SAIAI program source {file} disappeared")),
             )
-            .matches(&needle)
-            .count(),
+            .contains(&comparable(file, needle)),
         }
     }
+}
 
-    fn contains(self, sources: &ProductionSources, needle: &str) -> bool {
-        self.count(sources, needle) > 0
+/// `text` (from source `file`, or a needle meant for it) as pins compare it:
+/// for Rust, every whitespace run outside string and char literals becomes
+/// one space, so re-indented code (moved into a module, `impl` block or
+/// helper) still matches while literal bytes stay exact; other files as is.
+fn comparable(file: &str, text: &str) -> String {
+    if !file.ends_with(".rs") {
+        return text.to_string();
     }
-}
-
-/// `text` with every whitespace run replaced by one space: a pin survives
-/// re-indentation (code moved into a module, `impl` block or helper).
-fn collapse_whitespace(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// Whether kernel source `name` (as in [`cli_sources`]) only holds tests.
-fn is_test_module_file(name: &str) -> bool {
-    let mut parts = name.rsplit('/');
-    parts.next() == Some("tests.rs") || parts.any(|directory| directory == "tests")
-}
-
-/// The module a kernel source file defines, by Rust's file convention:
-/// `owner.rs` or `owner/mod.rs`, in any directory.
-fn module_name(file: &str) -> &str {
-    let mut parts = file.rsplit('/');
-    let last = parts.next().unwrap_or(file);
-    match last.strip_suffix(".rs") {
-        Some("mod") => parts.next().unwrap_or(last),
-        Some(stem) => stem,
-        None => last,
+    let mut output = String::with_capacity(text.len());
+    let mut literals = rust_literal_ranges(text).into_iter().peekable();
+    let mut space = false;
+    let mut index = 0;
+    while index < text.len() {
+        if let Some(range) = literals.next_if(|range| range.start == index) {
+            if space {
+                output.push(' ');
+                space = false;
+            }
+            output.push_str(&text[range.clone()]);
+            index = range.end;
+            continue;
+        }
+        let ch = text[index..].chars().next().unwrap();
+        if ch.is_whitespace() {
+            space = true;
+        } else {
+            if space {
+                output.push(' ');
+                space = false;
+            }
+            output.push(ch);
+        }
+        index += ch.len_utf8();
     }
+    if space {
+        output.push(' ');
+    }
+    output
+}
+
+/// Rust `text` without whitespace outside literals.
+fn without_code_whitespace(text: &str) -> String {
+    let mask = literal_mask(text);
+    text.char_indices()
+        .filter(|(index, ch)| mask[*index] || !ch.is_whitespace())
+        .map(|(_, ch)| ch)
+        .collect()
+}
+
+/// Every `mod name;` (a module in its own file) declared in the Rust source
+/// `file` below `kernel/src` (name as in [`cli_sources`]), among the source
+/// names `names`: (declared file, module name, whether it is test-only, i.e.
+/// under `#[cfg(test)]` or `#[cfg(all(test, ...))]`). The file is the
+/// `#[path]` value relative to `file`'s directory, else `name.rs` or
+/// `name/mod.rs` in `file`'s module directory (its own directory for
+/// `lib.rs`, `main.rs` and `mod.rs`, else `dir/stem/`). Declarations inside
+/// inline modules are not modelled (and `#[path]` there is refused by the
+/// file-reference scan).
+fn module_declarations(
+    file: &str,
+    text: &str,
+    names: &BTreeSet<String>,
+) -> Vec<(String, String, bool)> {
+    let text = strip_rust_comments(text);
+    let mask = literal_mask(&text);
+    let bytes = text.as_bytes();
+    let ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let (directory, stem) = match file.rsplit_once('/') {
+        Some((directory, name)) => (format!("{directory}/"), name),
+        None => (String::new(), file),
+    };
+    let stem = stem.strip_suffix(".rs").unwrap_or(stem);
+    let module_directory = if matches!(stem, "lib" | "main" | "mod") {
+        directory.clone()
+    } else {
+        format!("{directory}{stem}/")
+    };
+    let mut found = Vec::new();
+    for (start, _) in text.match_indices("mod") {
+        let after = start + "mod".len();
+        if mask[start]
+            || (start > 0 && ident(bytes[start - 1]))
+            || !bytes.get(after).is_some_and(u8::is_ascii_whitespace)
+        {
+            continue;
+        }
+        let rest = text[after..].trim_start();
+        let name_length = rest.bytes().take_while(|byte| ident(*byte)).count();
+        let name = &rest[..name_length];
+        if name.is_empty() || !rest[name_length..].trim_start().starts_with(';') {
+            continue;
+        }
+        let boundary = (0..start)
+            .rev()
+            .find(|index| !mask[*index] && matches!(bytes[*index], b'{' | b'}' | b';'))
+            .map_or(0, |index| index + 1);
+        let attributes = without_code_whitespace(&text[boundary..start]);
+        let test_only =
+            attributes.contains("#[cfg(test)]") || attributes.contains("#[cfg(all(test,");
+        let declared = match attributes
+            .split_once("#[path=\"")
+            .and_then(|(_, value)| value.split_once('"'))
+        {
+            Some((path, _)) => normalize_relative(&format!("{directory}{path}")),
+            None => [
+                format!("{module_directory}{name}.rs"),
+                format!("{module_directory}{name}/mod.rs"),
+            ]
+            .into_iter()
+            .find(|candidate| names.contains(candidate)),
+        };
+        if let Some(declared) = declared {
+            found.push((declared, name.to_string(), test_only));
+        }
+    }
+    found
+}
+
+/// `a/b/../c.rs` as `a/c.rs`; `None` if it leaves the root.
+fn normalize_relative(path: &str) -> Option<String> {
+    let mut parts = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            ".." => {
+                parts.pop()?;
+            }
+            "." | "" => {}
+            name => parts.push(name),
+        }
+    }
+    Some(parts.join("/"))
 }
 
 impl ProductionSources {
     fn read() -> Self {
+        let kernel_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("kernel/src");
         let names = kernel_files();
+        let raw = names
+            .iter()
+            .filter(|name| name.ends_with(".rs"))
+            .map(|name| {
+                let text = fs::read_to_string(kernel_root.join(name)).unwrap();
+                (name.clone(), text.replace("\r\n", "\n"))
+            })
+            .collect::<BTreeMap<_, _>>();
         let (mut kernel, mut program) = (BTreeMap::new(), BTreeMap::new());
         for (name, text) in cli_sources() {
-            if !names.contains(&name) {
-                program.insert(name, text);
-            } else if !is_test_module_file(&name) {
+            if names.contains(&name) {
                 kernel.insert(name, text);
+            } else {
+                program.insert(name, text);
             }
         }
-        let kernel_collapsed = kernel
+        Self::from_parts(kernel, program, &raw)
+    }
+
+    /// `kernel`/`program` as from [`cli_sources`]; `raw` the kernel's Rust
+    /// sources before test items were removed (for the declarations).
+    fn from_parts(
+        mut kernel: BTreeMap<String, String>,
+        program: BTreeMap<String, String>,
+        raw: &BTreeMap<String, String>,
+    ) -> Self {
+        let names = raw.keys().cloned().collect::<BTreeSet<_>>();
+        let declarations = raw
+            .iter()
+            .map(|(file, text)| (file.clone(), module_declarations(file, text, &names)))
+            .collect::<BTreeMap<_, _>>();
+        // Test-only files, and everything they declare in turn.
+        let mut test_only = declarations
             .values()
-            .map(|text| collapse_whitespace(text))
+            .flatten()
+            .filter(|(_, _, test)| *test)
+            .map(|(file, _, _)| file.clone())
+            .collect::<BTreeSet<_>>();
+        loop {
+            let more = test_only
+                .iter()
+                .flat_map(|file| declarations.get(file).into_iter().flatten())
+                .map(|(file, _, _)| file.clone())
+                .filter(|file| !test_only.contains(file))
+                .collect::<Vec<_>>();
+            if more.is_empty() {
+                break;
+            }
+            test_only.extend(more);
+        }
+        kernel.retain(|file, _| !test_only.contains(file));
+        let mut modules = BTreeMap::new();
+        for file in kernel.keys() {
+            let mut parts = file.rsplit('/');
+            let last = parts.next().unwrap();
+            let conventional = match last.strip_suffix(".rs") {
+                Some("mod") => parts.next().unwrap_or(last),
+                Some(stem) => stem,
+                None => last,
+            };
+            let declared = declarations
+                .values()
+                .flatten()
+                .find(|(declared, _, _)| declared == file)
+                .map(|(_, name, _)| name.as_str());
+            modules.insert(file.clone(), declared.unwrap_or(conventional).to_string());
+        }
+        let kernel_comparable = kernel
+            .iter()
+            .map(|(file, text)| (file.clone(), comparable(file, text)))
             .collect();
         Self {
             kernel,
             program,
-            kernel_collapsed,
+            modules,
+            kernel_comparable,
         }
     }
 
     /// Every definition of the function `key` in the kernel's production
     /// sources, as (file, text). `key` is `name` (anywhere) or `Owner::name`:
     /// in an `impl Owner` / `impl Trait for Owner` block, or in the module
-    /// `Owner` (see `module_name`; methods of that module's `impl` blocks
-    /// included).
+    /// `Owner` (a file declared `mod Owner;`, with or without `#[path]`, or
+    /// by convention `Owner.rs` / `Owner/mod.rs`; that file's `impl` blocks
+    /// included). Inline `mod Owner { }` blocks are not searched.
     fn kernel_functions(&self, key: &str) -> Vec<(&str, &str)> {
         let (owner, name) = match key.rsplit_once("::") {
             Some((owner, name)) => (Some(owner), name),
@@ -459,7 +630,9 @@ impl ProductionSources {
             }
             let scopes = match owner {
                 None => vec![text.as_str()],
-                Some(owner) if module_name(file) == owner => vec![text.as_str()],
+                Some(owner) if self.modules.get(file).is_some_and(|module| module == owner) => {
+                    vec![text.as_str()]
+                }
                 Some(owner) => impl_blocks(text)
                     .into_iter()
                     .filter(|(self_type, _)| self_type == owner)
@@ -476,8 +649,9 @@ impl ProductionSources {
     }
 
     /// The one definition of `key` (see `kernel_functions`): its file and
-    /// texts. Several definitions are accepted only in one file and only as
-    /// `#[cfg(...)]` variants of one function.
+    /// texts. Several definitions are accepted only as `#[cfg(...)]`
+    /// variants of one function: one file, the same enclosing block, each
+    /// with a `cfg` attribute.
     fn unique_kernel_function(&self, key: &str) -> Result<(&str, Vec<&str>), String> {
         let found = self.kernel_functions(key);
         let files = found.iter().map(|(file, _)| *file).collect::<BTreeSet<_>>();
@@ -495,39 +669,88 @@ impl ProductionSources {
             }
         };
         let text = &self.kernel[file];
-        if found.len() > 1 && !found.iter().all(|(_, body)| is_cfg_variant(text, body)) {
-            return Err(format!(
-                "fn {key} is defined {} times in kernel {file}, not only as #[cfg(...)] variants",
-                found.len()
-            ));
+        if found.len() > 1 {
+            let mask = literal_mask(text);
+            let scopes = found
+                .iter()
+                .map(|(_, body)| cfg_variant_scope(text, &mask, body))
+                .collect::<Vec<_>>();
+            if scopes.iter().any(Option::is_none)
+                || scopes.iter().collect::<BTreeSet<_>>().len() > 1
+            {
+                return Err(format!(
+                    "fn {key} is defined {} times in kernel {file}, not only as #[cfg(...)] variants of one function",
+                    found.len()
+                ));
+            }
         }
         Ok((file, found.into_iter().map(|(_, body)| body).collect()))
     }
 
-    fn kernel_function(&self, key: &str) -> (&str, Vec<&str>) {
-        self.unique_kernel_function(key)
-            .unwrap_or_else(|error| panic!("{error}"))
+    /// Whether the function `key` (unique, else this panics) contains one of
+    /// `needles` (compared as by `comparable`), or a function it calls
+    /// directly does (see `direct_callees`; the callee must be unique too).
+    /// The callee step lets AITP extract a helper; a needle must therefore
+    /// be a complete read or call expression (`env::var(BRAND.env.x)`), not
+    /// a bare field that a helper's message could also name.
+    fn function_contains(&self, key: &str, needles: &[&str]) -> bool {
+        let (file, bodies) = self
+            .unique_kernel_function(key)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let holds = |file: &str, bodies: &[&str]| {
+            bodies.iter().any(|body| {
+                let body = comparable(file, body);
+                needles
+                    .iter()
+                    .any(|needle| body.contains(&comparable(file, needle)))
+            })
+        };
+        holds(file, &bodies)
+            || bodies
+                .iter()
+                .flat_map(|body| direct_callees(body))
+                .collect::<BTreeSet<_>>()
+                .iter()
+                .any(|callee| {
+                    self.unique_kernel_function(callee)
+                        .is_ok_and(|(file, bodies)| holds(file, &bodies))
+                })
     }
 }
 
-/// Whether the function `body` (a slice of `text`) carries a `#[cfg(...)]`
-/// attribute: the text between the previous item boundary (`{`, `}` or `;`
-/// outside literals) and the function holds one.
-fn is_cfg_variant(text: &str, body: &str) -> bool {
+/// For a function `body` (a slice of `text`, `mask` its literal mask) that
+/// carries a `#[cfg(...)]` attribute outside literals, the start of its
+/// enclosing block (0 at the top level); `None` without one.
+fn cfg_variant_scope(text: &str, mask: &[bool], body: &str) -> Option<usize> {
     let start = body.as_ptr() as usize - text.as_ptr() as usize;
-    let mask = literal_mask(&text[..start]);
-    let boundary = text[..start]
-        .bytes()
-        .enumerate()
+    let bytes = text.as_bytes();
+    let boundary = (0..start)
         .rev()
-        .find(|(index, byte)| !mask[*index] && matches!(byte, b'{' | b'}' | b';'))
-        .map_or(0, |(index, _)| index + 1);
-    text[boundary..start].contains("#[cfg(")
+        .find(|index| !mask[*index] && matches!(bytes[*index], b'{' | b'}' | b';'))
+        .map_or(0, |index| index + 1);
+    if !without_code_whitespace(&text[boundary..start]).contains("#[cfg(") {
+        return None;
+    }
+    let mut open = Vec::new();
+    for index in 0..start {
+        if mask[index] {
+            continue;
+        }
+        match bytes[index] {
+            b'{' => open.push(index),
+            b'}' => {
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    Some(open.last().map_or(0, |index| index + 1))
 }
 
 /// Each `impl` item in production `text` (not `-> impl Trait` or an
 /// `impl Trait` argument): its self type's name (`Name` in
-/// `impl<T> Trait for path::Name<T> where ...`) and its block.
+/// `impl<T> Trait for path::Name<T> where ...`) and its block. Headers with
+/// braces (const generic expressions) are not supported.
 fn impl_blocks(text: &str) -> Vec<(String, &str)> {
     let mask = literal_mask(text);
     let bytes = text.as_bytes();
@@ -582,7 +805,8 @@ fn impl_blocks(text: &str) -> Vec<(String, &str)> {
 
 /// The self type's name in an `impl` header (the text between `impl` and
 /// the block): generic arguments and a `where` clause are dropped, the type
-/// after `for` is taken if there is one, and its last path segment named.
+/// after `for` is taken if there is one (references, `mut`, `dyn` and
+/// lifetimes skipped), and its last path segment named.
 fn self_type_name(header: &str) -> Option<String> {
     let mut flat = String::new();
     let mut depth = 0_usize;
@@ -591,7 +815,7 @@ fn self_type_name(header: &str) -> Option<String> {
         match ch {
             '<' => depth += 1,
             '>' if previous != '-' => depth = depth.saturating_sub(1),
-            _ if depth == 0 => flat.push(ch),
+            _ if depth == 0 => flat.push(if ch == '&' { ' ' } else { ch }),
             _ => {}
         }
         previous = ch;
@@ -606,14 +830,16 @@ fn self_type_name(header: &str) -> Option<String> {
     };
     let path = words
         .iter()
-        .find(|word| !matches!(**word, "&" | "mut" | "dyn" | "unsafe"))?
-        .trim_start_matches('&');
+        .find(|word| !matches!(**word, "mut" | "dyn" | "unsafe") && !word.starts_with('\''))?;
     let name = path.rsplit("::").next()?;
     (!name.is_empty()).then(|| name.to_string())
 }
 
-/// Names a function body calls directly as a plain function (`name(` or
-/// `path::name(`, not `.method(` or `macro!(`), outside literals.
+/// Functions a body calls directly as a plain function, outside literals:
+/// `name(` as `name`, `owner::name(` as `owner::name` (a module or type
+/// key for `kernel_functions`; `crate::`/`self::`/`super::` paths keep
+/// only the name). Method calls (`.name(`), macros (`name!(`) and the
+/// function's own signature are not calls.
 fn direct_callees(body: &str) -> BTreeSet<String> {
     let mask = literal_mask(body);
     let bytes = body.as_bytes();
@@ -631,29 +857,147 @@ fn direct_callees(body: &str) -> BTreeSet<String> {
         if start == open || bytes[start].is_ascii_digit() {
             continue;
         }
+        let name = &body[start..open];
         let before = body[..start].trim_end();
         if before.ends_with('.') || before.ends_with("fn") {
             continue;
         }
-        names.insert(body[start..open].to_string());
+        let key = match before.strip_suffix("::") {
+            Some(path) => {
+                let owner_start = path
+                    .bytes()
+                    .rposition(|byte| !ident(byte))
+                    .map_or(0, |index| index + 1);
+                match &path[owner_start..] {
+                    "crate" | "self" | "super" | "" => name.to_string(),
+                    owner => format!("{owner}::{name}"),
+                }
+            }
+            None => name.to_string(),
+        };
+        names.insert(key);
     }
     names
+}
+
+/// The function lookup behind the call-site and literal pins, on a scratch
+/// kernel: test-only files (declared under `#[cfg(test)]`, and what they
+/// declare) are not production code; `Owner::name` follows `impl` self types
+/// and declared module names; only `#[cfg]` variants in one block may share
+/// a name; a callee is followed one level, by its path; comparison keeps
+/// literal bytes.
+#[test]
+fn kernel_function_lookup_sees_one_production_definition() {
+    let raw = [
+        (
+            "lib.rs",
+            "mod a;\nmod b;\nmod m;\n#[cfg(test)]\nmod brand_test;\n#[path = \"desktop/claude.rs\"]\nmod claude_desktop;\n",
+        ),
+        (
+            "a.rs",
+            r##"
+pub struct State;
+impl<T> Trait<T> for crate::State
+where
+    T: Send,
+{
+    fn new() { let _ = env::var(BRAND.env.proxy_verbose); }
+}
+impl<'a> Other for &'a Wrapper { fn new() {} }
+fn returns() -> impl Iterator<Item = u8> { fn new() {} }
+#[cfg(unix)]
+fn variant() { let _ = "unix"; }
+#[cfg(windows)]
+fn variant() { let _ = "windows"; }
+mod active { #[cfg(unix)] fn twin() {} }
+mod legacy { #[cfg(unix)] fn twin() {} }
+#[doc = "#[cfg(unix)]"]
+fn documented() {}
+fn documented() {}
+fn caller() { helper(1); b::scoped(); }
+fn helper(_: u8) { let _ = env::var(BRAND.env.home); }
+fn stray() { other::scoped(); }
+fn message() { let _ = format!("{x}", x = BRAND.env.home); }
+fn uses_message() { message(); }
+"##,
+        ),
+        (
+            "b.rs",
+            "fn new() {}\nfn scoped() { let _ = env::var(BRAND.env.install_dir); }\nfn layout() {}\n",
+        ),
+        ("m/mod.rs", "#[cfg(test)]\nmod tests;\npub(crate) mod plan;\n"),
+        ("m/plan.rs", "pub(crate) fn plan() {}\n"),
+        ("m/tests.rs", "fn plan() {}\nfn in_tests() {}\n"),
+        (
+            "brand_test.rs",
+            "mod inner;\nfn layout() { let _ = env::var(BRAND.env.home); }\n",
+        ),
+        ("brand_test/inner.rs", "fn deep_in_tests() {}\n"),
+        (
+            "desktop/claude.rs",
+            "pub(crate) fn run() { let _ = env::var(BRAND.env.claude_desktop_allow_untested); }\n",
+        ),
+    ]
+    .into_iter()
+    .map(|(file, text)| (file.to_string(), text.to_string()))
+    .collect::<BTreeMap<_, _>>();
+    let kernel = raw
+        .iter()
+        .map(|(file, text)| (file.clone(), production_text(text, "rs")))
+        .collect();
+    let sources = ProductionSources::from_parts(kernel, BTreeMap::new(), &raw);
+    let found = |key: &str| {
+        sources
+            .unique_kernel_function(key)
+            .map(|(file, bodies)| (file, bodies.len()))
+    };
+    assert_eq!(found("State::new"), Ok(("a.rs", 1)));
+    assert_eq!(found("Wrapper::new"), Ok(("a.rs", 1)));
+    assert_eq!(found("b::new"), Ok(("b.rs", 1)));
+    assert!(found("new").is_err());
+    assert_eq!(found("layout"), Ok(("b.rs", 1)));
+    assert_eq!(found("plan"), Ok(("m/plan.rs", 1)));
+    assert_eq!(found("claude_desktop::run"), Ok(("desktop/claude.rs", 1)));
+    assert_eq!(found("variant"), Ok(("a.rs", 2)));
+    for missing in ["in_tests", "deep_in_tests", "claude::run"] {
+        assert!(found(missing).is_err(), "{missing}");
+    }
+    for ambiguous in ["twin", "documented"] {
+        assert!(found(ambiguous).is_err(), "{ambiguous}");
+    }
+    assert!(sources.function_contains("caller", &["env::var(BRAND.env.home)"]));
+    assert!(sources.function_contains("caller", &["env::var(BRAND.env.install_dir)"]));
+    assert!(!sources.function_contains("stray", &["env::var(BRAND.env.install_dir)"]));
+    assert!(!sources.function_contains("uses_message", &["env::var(BRAND.env.home)"]));
+    assert!(Function("State::new").contains(&sources, "env::var(BRAND.env.proxy_verbose)"));
+    assert!(!Function("Wrapper::new").contains(&sources, "env::var(BRAND.env.proxy_verbose)"));
+    assert!(!Kernel.contains(&sources, "env::var(BRAND.env.home) ; fn deep"));
+    // Code whitespace collapses; literal bytes do not.
+    assert_eq!(
+        comparable("x.rs", "f(\n    ' ',  \"a  b\")"),
+        "f( ' ', \"a  b\")"
+    );
+    assert_ne!(
+        comparable("x.rs", "f('\u{3000}')"),
+        comparable("x.rs", "f(' ')")
+    );
+    assert_eq!(comparable("x.ps1", "a  b"), "a  b");
 }
 
 /// Contract literals that are only reachable through inline code today.
 /// Each must be present in the kernel's production sources (any file:
 /// moving code between kernel files is a refactor, not a contract change)
-/// or, for SAIAI's own values, in the named SAIAI program file. Whitespace
-/// runs compare as one space, so re-indented code still matches; entries
-/// that then read the same (one literal written at two places, such as the
-/// start side and the uninstall discovery of a service name) must occur at
-/// least that often, so losing one of the places still fails. Each entry
-/// must stay until a refactor replaces it with a behavioral test of the
-/// same value.
+/// A literal one consumer must hold (the start side and the uninstall
+/// discovery of a service name write the same text) is pinned to that
+/// consumer's function instead (see `Home::Function`). SAIAI's own values
+/// stay in the named SAIAI program file. Whitespace outside literals
+/// compares as one space (see `comparable`), so re-indented code still
+/// matches. Each entry must stay until a refactor replaces it with a
+/// behavioral test of the same value.
 #[test]
 fn inline_contract_literals_are_present() {
     let sources = ProductionSources::read();
-    let entries = [
+    for (home, needle) in [
         // Self-update channel below the configured Gateway base URL, and the
         // version prefix an update candidate must print.
         (
@@ -671,26 +1015,30 @@ fn inline_contract_literals_are_present() {
             Kernel,
             "match BRAND.update.windows_setup_command {\n            Some(setup) => format!(",
         ),
-        // Service identities: the start side and the uninstall discovery.
+        // Service identities: the start side and the uninstall discovery
+        // (`plan_services` has one variant per platform).
         (
-            Kernel,
-            "\"{}{}.service\",\n        BRAND.service.systemd_unit_prefix,",
-        ),
-        (Kernel, "\"{}{}\",\n        BRAND.service.launchd_label,"),
-        (
-            Kernel,
-            "\"{}{}.service\",\n                BRAND.service.systemd_unit_prefix,",
+            Function("environment_scope::service_name"),
+            "\"{}{}.service\", BRAND.service.systemd_unit_prefix,",
         ),
         (
-            Kernel,
+            Function("environment_scope::launchd_label"),
+            "\"{}{}\", BRAND.service.launchd_label,",
+        ),
+        (
+            Function("uninstall::plan_services"),
+            "\"{}{}.service\", BRAND.service.systemd_unit_prefix,",
+        ),
+        (
+            Function("uninstall::plan_services"),
             "is_service_file_name(&name, BRAND.service.systemd_unit_prefix, \".service\")",
         ),
         (
-            Kernel,
-            "\"{}{}\",\n                BRAND.service.launchd_label,",
+            Function("uninstall::plan_services"),
+            "\"{}{}\", BRAND.service.launchd_label,",
         ),
         (
-            Kernel,
+            Function("uninstall::plan_services"),
             "is_service_file_name(&name, BRAND.service.launchd_label, \".plist\")",
         ),
         // Windows: stale CAs are recognized by organization.
@@ -753,18 +1101,10 @@ fn inline_contract_literals_are_present() {
             Kernel,
             "\".{name}.{}-{}-{}\",\n        BRAND.config.temp_file_infix,",
         ),
-    ];
-    for (home, needle) in entries {
-        let places = entries
-            .iter()
-            .filter(|(other, text)| {
-                *other == home && collapse_whitespace(text) == collapse_whitespace(needle)
-            })
-            .count();
-        let found = home.count(&sources, needle);
+    ] {
         assert!(
-            found >= places,
-            "SAIAI contract literal disappeared from {home:?} (pinned at {places} place(s), found {found}): {needle}"
+            home.contains(&sources, needle),
+            "SAIAI contract literal disappeared from {home:?}: {needle}"
         );
     }
 }
@@ -829,116 +1169,128 @@ fn brand_environment_fields_are_used_by_the_kernel() {
 /// which variable a user, installer or child process sees.
 ///
 /// Each entry names a function, not a file: `name` for a function defined
-/// in exactly one kernel production file (several `#[cfg(...)]` variants
-/// of it in that file count as one; the needle may be in any variant), or
-/// `Owner::name` for one defined in an `impl Owner` block or in the module
-/// `Owner` (see `kernel_functions`). A missing or ambiguous name fails.
-/// The needle must be in that function's body or, after an extract-function
-/// refactor, in the body of a function it calls directly by plain name
-/// (`helper(..)` or `path::helper(..)`, itself unambiguous). Whitespace runs
-/// compare as one space. So code may move between files and into helpers;
+/// once in the kernel's production sources (`#[cfg(...)]` variants of it
+/// in one block count as one; the needle may be in any variant), or
+/// `Owner::name` for one in an `impl Owner` block or the module `Owner`
+/// (see `ProductionSources::kernel_functions`). A missing or ambiguous name
+/// fails. One of the entry's needles (each a complete read or call
+/// expression) must be in that function's body or, after an
+/// extract-function refactor, in a function it calls directly (see
+/// `function_contains`). So code may move between files and into helpers;
 /// the brand field each call site reads is still pinned.
 #[test]
 fn brand_environment_call_sites_are_pinned() {
     let sources = ProductionSources::read();
-    for (function, needle) in [
+    let entries: &[(&str, &[&str])] = &[
         // Desktop executable overrides: `DESKTOP_BIN` wins over `CHATGPT_BIN`
         // on macOS and Windows; Linux only honors `CHATGPT_BIN`.
         (
             "resolve_macos_desktop_override",
-            "for variable in [BRAND.env.desktop_bin, BRAND.env.chatgpt_bin] {",
+            &["for variable in [BRAND.env.desktop_bin, BRAND.env.chatgpt_bin] {"],
         ),
         (
             "resolve_windows_desktop_override",
-            "for variable in [BRAND.env.desktop_bin, BRAND.env.chatgpt_bin] {",
+            &["for variable in [BRAND.env.desktop_bin, BRAND.env.chatgpt_bin] {"],
         ),
-        ("run_linux_desktop", "env::var_os(BRAND.env.chatgpt_bin)"),
-        // Every service/helper child is pinned to the resolved home (the
-        // borrow form of the home value is not part of the contract).
-        ("finalize_update", ".env(BRAND.env.home, app_config_dir()?)"),
-        ("start_linux_background_proxy", ".env(BRAND.env.home, "),
-        ("start_windows_background_proxy", ".env(BRAND.env.home, "),
-        ("app_config_dir", "env_dir_override(BRAND.env.home)"),
-        ("layout", "override_dir(BRAND.env.home)?"),
-        ("discover_layout", "env_dir_override(BRAND.env.home)"),
-        ("discover_layout", "env_dir_override(BRAND.env.install_dir)"),
-        ("desktop_account_id_fallback", "env::var_os(BRAND.env.home)"),
+        ("run_linux_desktop", &["env::var_os(BRAND.env.chatgpt_bin)"]),
+        // Every service/helper child is pinned to the resolved home (passed
+        // by reference, or by value to an extracted command helper).
+        (
+            "finalize_update",
+            &[".env(BRAND.env.home, app_config_dir()?)"],
+        ),
+        (
+            "start_linux_background_proxy",
+            &[
+                ".env(BRAND.env.home, &app_home)",
+                ".env(BRAND.env.home, app_home)",
+            ],
+        ),
+        (
+            "start_windows_background_proxy",
+            &[
+                ".env(BRAND.env.home, &app_home)",
+                ".env(BRAND.env.home, app_home)",
+            ],
+        ),
+        ("app_config_dir", &["env_dir_override(BRAND.env.home)"]),
+        ("layout", &["override_dir(BRAND.env.home)?"]),
+        ("discover_layout", &["env_dir_override(BRAND.env.home)"]),
+        (
+            "discover_layout",
+            &["env_dir_override(BRAND.env.install_dir)"],
+        ),
+        (
+            "desktop_account_id_fallback",
+            &["env::var_os(BRAND.env.home)"],
+        ),
         // Timezone opt-in: read once, never leaked to Desktop children.
         (
             "resolve_chatgpt_timezone",
-            "env::var_os(CHATGPT_TIMEZONE_ENV.get())",
+            &["env::var_os(CHATGPT_TIMEZONE_ENV.get())"],
         ),
         (
             "run_windows_packaged_desktop",
-            "env::var_os(CHATGPT_TIMEZONE_ENV.get()).is_some()",
+            &["env::var_os(CHATGPT_TIMEZONE_ENV.get()).is_some()"],
         ),
         (
             "run_linux_desktop",
-            "command.env_remove(CHATGPT_TIMEZONE_ENV.get());",
+            &["command.env_remove(CHATGPT_TIMEZONE_ENV.get());"],
         ),
         (
             "run_macos_desktop",
-            "command.env_remove(CHATGPT_TIMEZONE_ENV.get());",
+            &["command.env_remove(CHATGPT_TIMEZONE_ENV.get());"],
         ),
         (
             "run_windows_desktop",
-            "command.env_remove(CHATGPT_TIMEZONE_ENV.get());",
+            &["command.env_remove(CHATGPT_TIMEZONE_ENV.get());"],
         ),
         // Installer hand-off and configure-only switch.
         (
             "start_managed_service_after_initialization",
-            "env::var(BRAND.env.skip_start)",
+            &["env::var(BRAND.env.skip_start)"],
         ),
         (
             "start_managed_service_after_initialization",
-            "env::var(BRAND.env.binary_updated)",
+            &["env::var(BRAND.env.binary_updated)"],
         ),
-        ("after_initialization", "BRAND.env.skip_start"),
+        (
+            "after_initialization",
+            &["std::env::var(crate::brand::BRAND.env.skip_start)"],
+        ),
         // Local proxy switches.
-        ("State::new", "env::var(CHATGPT_CHAT_PASSTHROUGH_ENV.get())"),
-        ("State::new", "env::var(DESKTOP_BROWSER_USE_ENV.get())"),
-        ("State::new", "env::var(BRAND.env.proxy_verbose)"),
-        ("OpenAITrace::from_env", "env::var(BRAND.env.openai_trace)"),
+        (
+            "State::new",
+            &["env::var(CHATGPT_CHAT_PASSTHROUGH_ENV.get())"],
+        ),
+        ("State::new", &["env::var(DESKTOP_BROWSER_USE_ENV.get())"]),
+        ("State::new", &["env::var(BRAND.env.proxy_verbose)"]),
         (
             "OpenAITrace::from_env",
-            "env::var(BRAND.env.openai_trace_path)",
+            &["env::var(BRAND.env.openai_trace)"],
+        ),
+        (
+            "OpenAITrace::from_env",
+            &["env::var(BRAND.env.openai_trace_path)"],
         ),
         (
             "UpstreamProxy::new",
-            "std::env::var(UPSTREAM_PROXY_ENV.get())",
+            &["std::env::var(UPSTREAM_PROXY_ENV.get())"],
         ),
         (
             "claude_desktop::run",
-            "BRAND.env.claude_desktop_allow_untested",
+            &["std::env::var(crate::brand::BRAND.env.claude_desktop_allow_untested)"],
         ),
-    ] {
-        let (file, bodies) = sources.kernel_function(function);
-        let needle = collapse_whitespace(needle);
-        if bodies
-            .iter()
-            .any(|body| collapse_whitespace(body).contains(&needle))
-        {
-            continue;
-        }
-        let callees = bodies
-            .iter()
-            .flat_map(|body| direct_callees(body))
-            .collect::<BTreeSet<_>>();
-        let found = callees.iter().any(|callee| {
-            sources
-                .unique_kernel_function(callee)
-                .is_ok_and(|(_, bodies)| {
-                    bodies
-                        .iter()
-                        .any(|body| collapse_whitespace(body).contains(&needle))
-                })
-        });
+    ];
+    for (function, needles) in entries {
         assert!(
-            found,
-            "fn {function} (in kernel {file}) no longer contains {needle}, nor does a function it calls directly"
+            sources.function_contains(function, needles),
+            "fn {function} no longer contains {needles:?}, nor does a function it calls directly"
         );
     }
-    // The aliases those call sites use still name the brand fields.
+    // The aliases those call sites use still name the brand fields, each
+    // defined once in the kernel (so the call sites cannot read another
+    // definition of the same name).
     for needle in [
         "const CHATGPT_TIMEZONE_ENV: BrandValue<&'static str> =\n    BrandValue(|brand| brand.env.chatgpt_timezone);",
         // Raised only for a non-UTF-8 environment value; frozen by source.
@@ -948,6 +1300,15 @@ fn brand_environment_call_sites_are_pinned() {
         "pub(crate) const UPSTREAM_PROXY_ENV: crate::brand::BrandValue<&'static str> =\n    crate::brand::BrandValue(|brand| brand.env.upstream_proxy);",
     ] {
         assert!(Kernel.contains(&sources, needle), "kernel: {needle}");
+        if let Some((_, rest)) = needle.split_once("const ") {
+            let name = &rest[..rest.find(':').unwrap()];
+            let definitions = sources
+                .kernel_comparable
+                .values()
+                .map(|text| text.matches(&format!("const {name}:")).count())
+                .sum::<usize>();
+            assert_eq!(definitions, 1, "kernel definitions of {name}");
+        }
     }
 }
 
@@ -1221,7 +1582,9 @@ fn is_inline_module(tokens: &[proc_macro2::TokenTree], mut at: usize) -> bool {
 
 /// `path = ...` values inside one attribute body (any depth, so
 /// `cfg_attr(..., path = ...)` counts). `inline` is whether the attribute
-/// annotates an inline module.
+/// annotates an inline module or sits inside one's body (where `path` is
+/// relative to the inline module's directory, which this scan does not
+/// model).
 fn attribute_paths(
     body: proc_macro2::TokenStream,
     inline: bool,
@@ -1241,7 +1604,11 @@ fn attribute_paths(
                 format!(
                     "path = {}{}",
                     value.map(ToString::to_string).unwrap_or_default(),
-                    if inline { " on an inline module" } else { "" }
+                    if inline {
+                        " on or inside an inline module"
+                    } else {
+                        ""
+                    }
                 )
             }));
         }
@@ -1273,8 +1640,13 @@ const KERNEL_MACROS: &[(&str, &str)] = &[
     ),
 ];
 
-fn token_references(tokens: &[proc_macro2::TokenTree], found: &mut Vec<Result<String, String>>) {
-    use proc_macro2::Delimiter::Bracket;
+/// `nested`: the tokens are (inside) an inline module's body.
+fn token_references(
+    tokens: &[proc_macro2::TokenTree],
+    nested: bool,
+    found: &mut Vec<Result<String, String>>,
+) {
+    use proc_macro2::Delimiter::{Brace, Bracket};
     for (index, token) in tokens.iter().enumerate() {
         match token {
             proc_macro2::TokenTree::Punct(punct) if punct.as_char() == '#' => {
@@ -1293,7 +1665,7 @@ fn token_references(tokens: &[proc_macro2::TokenTree], found: &mut Vec<Result<St
                     if has_metavariable(group.stream()) {
                         found.push(Err(format!("#{group} (macro-generated attribute)")));
                     }
-                    let inline = is_inline_module(tokens, at + 1);
+                    let inline = nested || is_inline_module(tokens, at + 1);
                     attribute_paths(group.stream(), inline, found);
                 }
             }
@@ -1371,12 +1743,17 @@ fn token_references(tokens: &[proc_macro2::TokenTree], found: &mut Vec<Result<St
                     found.push(Err(format!("{group} (macro-generated bracket)")));
                 }
                 let mut paths = Vec::new();
-                attribute_paths(group.stream(), false, &mut paths);
+                attribute_paths(group.stream(), nested, &mut paths);
                 found.extend(paths);
             }
+            let module_body = group.delimiter() == Brace && is_ident(before(2), "mod");
             // Every group, attribute bodies included: function bodies, macro
             // arguments (`format!(.., include_str!(..))`), `#[doc = include_str!(..)]`.
-            token_references(&group.stream().into_iter().collect::<Vec<_>>(), found);
+            token_references(
+                &group.stream().into_iter().collect::<Vec<_>>(),
+                nested || module_body,
+                found,
+            );
         }
     }
 }
@@ -1388,24 +1765,27 @@ fn token_references(tokens: &[proc_macro2::TokenTree], found: &mut Vec<Result<St
 /// plain relative path literal (`relative_path`; a `.rs` file for `path`),
 /// still to be resolved against the tree; `Err(form)` is anything else
 /// (absolute paths, backslashes and escapes, raw strings, computed or
-/// macro-built paths, `include!`, or a `path` on an inline module), which
+/// macro-built paths, `include!`, or a `path` on or inside an inline
+/// module), which
 /// the kernel does not use. Source that does not lex is one `Err`.
 fn file_references(text: &str) -> Vec<Result<String, String>> {
     let mut found = Vec::new();
     match text.parse::<proc_macro2::TokenStream>() {
-        Ok(stream) => token_references(&stream.into_iter().collect::<Vec<_>>(), &mut found),
+        Ok(stream) => token_references(&stream.into_iter().collect::<Vec<_>>(), false, &mut found),
         Err(error) => found.push(Err(format!("does not lex: {error}"))),
     }
     found
 }
 
 /// Where `path`, referenced from the source `file` below `root`, points: a
-/// regular file of `files` (the tree's files, symbolic links excluded, as
-/// canonical paths). The path may name subdirectories and `..`, but no
-/// prefix of it may leave `root` (`../../kernel/x` from `kernel/src` does
-/// not build once the directory stands alone), and it must resolve to an
-/// existing file of the tree: not outside it, not through a symbolic link,
-/// not into the skipped `target` or `.git`, not a directory.
+/// regular file of `files` (the tree's files as canonical paths). The path
+/// may name subdirectories and `..`, but is walked component by component
+/// from `file`'s directory and refused if any prefix leaves `root`
+/// (`../../kernel/x` from `kernel/src` does not build once the directory
+/// stands alone), enters the skipped top-level `target` or `.git`, names
+/// something missing, a symbolic link or (before the last component) not a
+/// directory, or ends on anything but a regular file of the tree. So the
+/// result is the same on every platform and in a clean checkout.
 fn kernel_reference_target(
     root: &Path,
     files: &BTreeSet<std::path::PathBuf>,
@@ -1413,15 +1793,41 @@ fn kernel_reference_target(
     path: &str,
 ) -> Result<std::path::PathBuf, String> {
     let directory = file.parent().unwrap();
-    let mut depth = directory.strip_prefix(root).unwrap().components().count();
-    for segment in path.split('/') {
-        if segment == ".." {
-            depth = depth
-                .checked_sub(1)
+    let mut here = directory
+        .strip_prefix(root)
+        .unwrap()
+        .components()
+        .map(|component| component.as_os_str().to_owned())
+        .collect::<Vec<_>>();
+    let segments = path.split('/').collect::<Vec<_>>();
+    let mut metadata = None;
+    for (index, segment) in segments.iter().enumerate() {
+        if *segment == ".." {
+            here.pop()
                 .ok_or_else(|| format!("{path:?} leaves the kernel directory"))?;
         } else {
-            depth += 1;
+            here.push(segment.into());
+            if here.len() == 1 && matches!(*segment, "target" | ".git") {
+                return Err(format!("{path:?} enters the skipped kernel/{segment}"));
+            }
         }
+        let current = here
+            .iter()
+            .fold(root.to_path_buf(), |path, part| path.join(part));
+        let kind = fs::symlink_metadata(&current)
+            .map_err(|error| format!("{path:?} does not resolve to a file: {error}"))?;
+        if kind.file_type().is_symlink() {
+            return Err(format!("{path:?} passes through a symbolic link"));
+        }
+        if index + 1 < segments.len() && !kind.is_dir() {
+            return Err(format!(
+                "{path:?} does not resolve to a file: not a directory"
+            ));
+        }
+        metadata = Some(kind);
+    }
+    if !metadata.is_some_and(|kind| kind.is_file()) {
+        return Err(format!("{path:?} is not a regular file"));
     }
     let target = fs::canonicalize(directory.join(path))
         .map_err(|error| format!("{path:?} does not resolve to a file: {error}"))?;
@@ -1591,6 +1997,8 @@ mod documented;
         "#[path = \"x.rs\"]\n#[doc = \"]\"]\nmod x {}",
         "#[path = \"x.rs\"]\npub (crate) mod x {}",
         "#[path = \"..\"]\nmod inner {\n}",
+        "mod outer {\n    #[path = \"helper.rs\"]\n    mod helper;\n}",
+        "pub(crate) mod outer { fn f() {} #[cfg_attr(unix, path = \"helper.rs\")] mod helper; }",
         "const X: &str = include_str!(\"..\\x2f..\\x2foutside.txt\");",
         "const X: &str = include_str!(r\"outside.txt\");",
         "const X: &[u8] = include_bytes!(concat!(env!(\"OUT_DIR\"), \"/c\"));",
@@ -1621,8 +2029,9 @@ mod documented;
 
 /// The whole rule on a scratch tree: plain relative paths to the tree's own
 /// files pass, in subdirectories and through `..`; escaping the directory
-/// (even to come back in), missing files, directories, the skipped `target`
-/// and symbolic links do not.
+/// (even to come back in), missing files or directories on the way (also
+/// before a `..`), directories, the skipped `target` (also only passed
+/// through) and symbolic links do not.
 #[test]
 fn kernel_file_references_resolve_inside_the_tree() {
     let base = tempfile::tempdir().unwrap();
@@ -1652,6 +2061,11 @@ const G: &str = include_str!("assets");
 const H: &str = include_str!("../target/built.txt");
 const I: &str = include_str!("/abs");
 const J: &str = include_str!("link.txt");
+const K: &str = include_str!("../target/../Cargo.toml");
+const L: &str = include_str!("../target/out/kernel/Cargo.toml");
+const M: &str = include_str!("lib.rs/../assets/index.html");
+const N: &str = include_str!("missing/../assets/index.html");
+const O: &str = include_str!("../src/./lib.rs");
 "#,
         ),
     ] {
@@ -1660,7 +2074,11 @@ const J: &str = include_str!("link.txt");
         fs::write(path, text).unwrap();
     }
     #[cfg(unix)]
-    std::os::unix::fs::symlink("../../outside.txt", root.join("src/link.txt")).unwrap();
+    {
+        std::os::unix::fs::symlink("../../outside.txt", root.join("src/link.txt")).unwrap();
+        // Not walked (target is skipped), so only the path walk can see it.
+        std::os::unix::fs::symlink("../..", root.join("target/out")).unwrap();
+    }
     let (accepted, refused) = tree_file_references(&root);
     assert_eq!(
         accepted,
@@ -1676,16 +2094,22 @@ const J: &str = include_str!("link.txt");
         "src/lib.rs: \"../../kernel/src/assets/index.html\" leaves",
         "src/lib.rs: \"../../../../../../../../../../etc/hostname\" leaves",
         "src/lib.rs: \"missing.txt\" does not resolve",
-        "src/lib.rs: \"assets\" resolves to",
-        "src/lib.rs: \"../target/built.txt\" resolves to",
+        "src/lib.rs: \"assets\" is not a regular file",
+        "src/lib.rs: \"../target/built.txt\" enters the skipped kernel/target",
         "src/lib.rs: include_str!(\"/abs\")",
+        if cfg!(unix) {
+            "src/lib.rs: \"link.txt\" passes through a symbolic link"
+        } else {
+            "src/lib.rs: \"link.txt\" does not resolve"
+        },
+        "src/lib.rs: \"../target/../Cargo.toml\" enters the skipped kernel/target",
+        "src/lib.rs: \"../target/out/kernel/Cargo.toml\" enters the skipped kernel/target",
+        "src/lib.rs: \"lib.rs/../assets/index.html\" does not resolve",
+        "src/lib.rs: \"missing/../assets/index.html\" does not resolve",
+        "src/lib.rs: include_str!(\"../src/./lib.rs\")",
     ];
     if cfg!(unix) {
-        // The link is refused itself, and what it reaches is not the tree's.
         expected.insert(0, "src/link.txt: symbolic link");
-        expected.push("src/lib.rs: \"link.txt\" resolves to");
-    } else {
-        expected.push("src/lib.rs: \"link.txt\" does not resolve");
     }
     assert_eq!(refused.len(), expected.len(), "{refused:#?}");
     for (found, expected) in refused.iter().zip(expected) {
