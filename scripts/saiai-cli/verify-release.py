@@ -251,7 +251,10 @@ def verify_claude_launcher(main: str) -> None:
         "pub(crate) fn run(args: &[String])",
         "let mut command = process_command()?",
         "read_app_config()",
-        "let token = claude_token(&config)?",
+        # The local secret only with provider profiles on (AITP); SAIAI
+        # runs without them, so the child gets the configured Claude key.
+        "let local_secret = if crate::provider_profiles::enabled() {",
+        "None => claude_token(&config)?,",
         "validate_listen(&config.listen)?",
         "read_runtime_ca(&config)",
         "ensure_local_proxy_running_with_start(&config.listen",
@@ -369,11 +372,18 @@ def verify_cli() -> None:
     require(
         '[workspace]\nmembers = ["kernel"]' in cargo
         and '[[bin]]\nname = "saiai"\npath = "src/main.rs"' in cargo
-        and 'proxy-cli = { path = "kernel" }' in cargo
+        and 'proxy-cli = { path = "kernel", default-features = false }' in cargo
         and 'name = "proxy-cli"' in kernel
         and '[lib]\nname = "proxy_cli"\npath = "src/lib.rs"' in kernel
         and "[workspace]" not in kernel,
         "CLI must build the saiai binary from the shared client kernel",
+    )
+    # Without the kernel's management page (feature `ui`, on by default):
+    # only the program is a default member, so a bare build does not turn
+    # `ui` back on through the kernel package (Cargo unifies features).
+    require(
+        'default-members = ["."]\n' in cargo,
+        "CLI must build the saiai binary without the kernel's default features (default-members = [\".\"])",
     )
     # The binary only supplies the SAIAI brand, extension and release facts;
     # the client lives in the kernel.
@@ -389,6 +399,12 @@ def verify_cli() -> None:
         require(withdrawn not in entry, f"CLI entry point exposes withdrawn V2 behavior: {withdrawn}")
 
     main = text("tools/saiai-cli/kernel/src/lib.rs")
+    # Kernel 0.2 moved the config.json, Claude settings and outbound auth
+    # code out of lib.rs into these modules (AITP #17, a pure move); the
+    # strings below are checked across them.
+    moved = "".join(
+        text(f"tools/saiai-cli/kernel/src/{name}.rs") for name in ("app_config", "claude_settings", "local_proxy_auth")
+    )
     # User-visible text names the program through Brand placeholders; check
     # the text as the SAIAI build renders it. The binding check here is only
     # file-level (the bindings exist somewhere in lib.rs); that every
@@ -396,7 +412,7 @@ def verify_cli() -> None:
     # saiai_source_contract::brand_text_renders_the_frozen_saiai_bytes.
     for binding in ("brand_binary = BRAND.binary_name", "brand_product = BRAND.product_name"):
         require(binding in main, f"CLI text is missing the brand binding {binding!r}")
-    main = main.replace("{brand_binary}", "saiai").replace("{brand_product}", "SAIAI")
+    main = (main + moved).replace("{brand_binary}", "saiai").replace("{brand_product}", "SAIAI")
     for required in (
         "saiai start",
         "saiai stop",
@@ -692,6 +708,10 @@ RELEASE_MATRIX = (
     {"os": "macos-15", "target": "aarch64-apple-darwin", "asset": "saiai-macos-aarch64"},
     {"os": "windows-latest", "target": "x86_64-pc-windows-msvc", "asset": "saiai-windows-x86_64.exe"},
     {"os": "windows-latest", "target": "aarch64-pc-windows-msvc", "asset": "saiai-windows-aarch64.exe"},
+)
+# Every release target builds the kernel without its management page.
+MANAGEMENT_PAGE_TREE_CHECK = "python3 scripts/saiai-cli/check-no-management-page.py tree " + " ".join(
+    f"--target {entry['target']}" for entry in RELEASE_MATRIX
 )
 # The release gate (job "mode"), word for word: changing it is a reviewed
 # change of this file too.
@@ -1309,6 +1329,17 @@ def verify_ci_workflow() -> None:
         ):
             check("client-linux", command, "the SAIAI contract and golden checks")
         check("client-linux", "python3 scripts/saiai-cli/test-check-kernel-submodule.py", "the kernel submodule check tests")
+        check("client-linux", MANAGEMENT_PAGE_TREE_CHECK, "the release builds without the kernel's management page")
+        check(
+            "client-linux",
+            "python3 scripts/saiai-cli/check-no-management-page.py binary --expect-page tools/saiai-cli/target/debug/aitp",
+            "the management page marker control",
+        )
+        check(
+            "client-linux",
+            "cargo test --locked --manifest-path tools/saiai-cli/Cargo.toml -p saiai",
+            "the SAIAI tests on the program without the management page",
+        )
         check("client-linux", KERNEL_SUBMODULE_CHECK, "the kernel submodule check (pinned commit on AITP main)")
         # This distribution's native checks; the kernel's own native tests
         # run in AITP's CI.
@@ -1365,6 +1396,7 @@ def verify_ci_workflow() -> None:
             'bash scripts/saiai-cli/build-linux.sh "{target}"',
             'python3 scripts/saiai-cli/verify-linux-portability.py "dist/{asset}"',
             'python3 scripts/saiai-cli/verify-release.py --artifact "dist/{asset}"',
+            'python3 scripts/saiai-cli/check-no-management-page.py binary --run "dist/{asset}"',
             "python3 scripts/saiai-cli/test-linux-entropy.py --binary dist/{asset}",
             "python3 scripts/saiai-cli/test-initialization-scope.py --binary dist/{asset}",
             "python3 scripts/saiai-cli/test-linux-service.py --binary dist/{asset}",
@@ -1578,6 +1610,7 @@ def verify_release_workflow() -> None:
         ):
             check("verify", command, "the release verification")
         check("verify", KERNEL_SUBMODULE_CHECK, "the kernel submodule check (pinned commit on AITP main)")
+        check("verify", MANAGEMENT_PAGE_TREE_CHECK, "the release builds without the kernel's management page")
         check(
             "verify",
             "cargo test --locked --manifest-path tools/saiai-cli/Cargo.toml --workspace",
@@ -1615,6 +1648,11 @@ def verify_release_workflow() -> None:
             ("python3 scripts/saiai-cli/test-environment-isolation.py --binary dist/{asset}", linux, "the environment isolation check"),
             ("python3 scripts/saiai-cli/test-uninstall.py --binary dist/{asset}", linux, "the uninstall check"),
             ("python scripts/saiai-cli/test-initialization-scope.py --binary dist/{asset}", native, "the initialization scope check"),
+            ("python scripts/saiai-cli/check-no-management-page.py binary --run dist/{asset}", native, "the management page check"),
+            (
+                "python scripts/saiai-cli/check-no-management-page.py binary dist/{asset}",
+                [entry for entry in windows if entry not in native], "the cross-built program's management page check",
+            ),
             (
                 'python3 scripts/saiai-cli/test-release-bundle.py --bundle dist --setup-sh dist/setup.sh --asset "{asset}"',
                 linux + macos, "the native Unix bundle smoke",
@@ -1696,6 +1734,11 @@ def verify_workflows_and_docs() -> None:
         KERNEL_SUBMODULE_CHECK,
     ):
         require(required in pre_push, f"the pre-push hook does not run {required!r}")
+    # Only the program is a default member: the kernel's tests need --workspace.
+    require(
+        'cargo test --locked --manifest-path "$repo_root/tools/saiai-cli/Cargo.toml" --workspace' in pre_push,
+        "the pre-push hook does not run the whole workspace's tests",
+    )
     # AITP's release build script is AITP's: its own CI builds and checks
     # its releases, and this repository only pins the kernel.
     linux_service = text("scripts/saiai-cli/test-linux-service.py")
@@ -1762,6 +1805,18 @@ def is_possible_credential(match: str) -> bool:
     return "TEST" not in match.upper() and "YOUR" not in match.upper()
 
 
+# Synthetic values in the kernel (the public AITP repository, not editable
+# here) that the pattern matches: AITP 0.2's field-acceptance scripts and a
+# management page test vector. Exact (file, match) pairs only (split so
+# this file does not match itself).
+KERNEL_SYNTHETIC_CREDENTIALS = {
+    ("tools/saiai-cli/kernel/scripts/field/ui_webdriver.py", "sk" "-typed-before-disconnect-1"),
+    ("tools/saiai-cli/kernel/scripts/field/official_switch.py", "sk" "-ant-oat01-field-"),
+    ("tools/saiai-cli/kernel/scripts/field/official_switch.py", "sk" "-ant-oat01-field-wrong-"),
+    ("tools/saiai-cli/kernel/src/ui/crypto.rs", "sk" "-webcrypto-vector-0001"),
+}
+
+
 def verify_no_non_test_credentials() -> None:
     key_pattern = CREDENTIAL_PATTERN
     roots = (
@@ -1779,7 +1834,10 @@ def verify_no_non_test_credentials() -> None:
             if path.suffix.lower() not in {".rs", ".py", ".sh", ".ps1", ".cmd", ".md", ".yml", ".yaml"}:
                 continue
             content = path.read_text(encoding="utf-8", errors="ignore")
+            relative = path.relative_to(ROOT).as_posix()
             for match in key_pattern.findall(content):
+                if (relative, match) in KERNEL_SYNTHETIC_CREDENTIALS:
+                    continue
                 require(
                     not is_possible_credential(match),
                     f"possible credential in {path}",
@@ -1861,16 +1919,37 @@ def aitp_brand_markers() -> list[bytes]:
     return [marker.encode() for marker in markers]
 
 
+def management_page_markers() -> list[bytes]:
+    """The kernel management page's markers (check-no-management-page.py)."""
+    path = ROOT / "scripts/saiai-cli/check-no-management-page.py"
+    spec = importlib.util.spec_from_file_location("check_no_management_page", path)
+    require(spec is not None and spec.loader is not None, f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    previous, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = previous
+    try:
+        return module.page_markers()
+    except module.CheckError as error:
+        raise AssertionError(str(error)) from error
+
+
 def verify_artifacts_carry_no_aitp_brand(artifacts: list[Path]) -> None:
-    """Built SAIAI programs contain none of the AITP distribution's data."""
+    """Built SAIAI programs contain none of the AITP distribution's data and
+    not the kernel's management page (built without feature `ui`)."""
     markers = aitp_brand_markers()
+    page = management_page_markers()
     for artifact in artifacts:
         require(artifact.is_file(), f"release artifact is missing: {artifact}")
         data = artifact.read_bytes()
         found = [marker.decode() for marker in markers if marker in data]
         require(not found, f"{artifact} carries AITP brand data: {found}")
+        found = [marker.decode() for marker in page if marker in data]
+        require(not found, f"{artifact} carries the kernel's management page: {found}")
     if artifacts:
-        print(f"{len(artifacts)} release artifact(s) carry no AITP brand data")
+        print(f"{len(artifacts)} release artifact(s) carry no AITP brand data and no management page")
 
 
 OTHER_DISTRIBUTION_NAME = b"saiai"

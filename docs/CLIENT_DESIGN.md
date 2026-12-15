@@ -580,7 +580,7 @@ bootstrap、旧 setup/revoke 等路径，同时要求现有 local-proxy/OAuth、
 不启动时可设置 `SAIAI_SKIP_START=1`。一键 wrapper 只调用原生命令，避免额外的第二次
 服务重启。
 
-`init`/`init-codex --brief`（内核 AITP 0.1.7）只省略本次初始化及其触发的代理启动
+`init`/`init-codex --brief`（内核 AITP 0.1.7 起）只省略本次初始化及其触发的代理启动
 中的信息性输出（"configured …"、更新文件清单、"started or refreshed"、
 Status/Logs 提示等）；警告、错误、Codex daemon 升级提示与 Linux NSS 信任成功提示
 照常输出（帮助文本"只打印警告和错误"是简写），退出码不变。只有 `init`/`init-codex`
@@ -1057,6 +1057,36 @@ AITP 是公开内核（`tools/saiai-cli/kernel/`）自带的通用发行版：
 提示中改用 `release_page`。SAIAI 发布构建（`-p saiai --bin saiai`）不包含 AITP
 数据，`verify-release.py --artifact` 对构建产物逐个检查。
 
+**内核 0.2 的可选功能与 SAIAI**（子模块钉在 AITP v0.2.1）：
+
+- 多服务商与本机密钥（provider profiles）只在入口用 `run_with(…, Features::provider_profiles())`
+  打开时生效，且内核拒绝给带 Gateway 扩展的发行版打开。AITP 打开：Claude 服务商存在
+  `providers.json`，`init` 往 Claude 设置的 `CLAUDE_CODE_OAUTH_TOKEN` 写随机本机密钥
+  （`aitp-local-…`），代理通常只接受这个密钥（另有旧版迁移授权和 `rotate-secret` 后 30 秒
+  宽限）并换成所选服务商的 Key；另有 `provider`/`profile`/
+  `rotate-secret` 命令和模型映射。SAIAI 用 `proxy_cli::run`（不开），这些命令不存在
+  （`Unknown command`），`init` 仍把 SAIAI Key 写进 Claude 设置（与 0.1.x 相同）。
+- 本地管理页（`aitp ui`）是内核的 Cargo feature `ui`，默认开启。SAIAI 以
+  `default-features = false` 依赖内核，程序里没有 `ui` 命令，也不含页面字节。Cargo 会在同一次
+  构建中合并各包的 feature：带上内核包（`--workspace`）构建时 `ui` 会被重新打开，因此
+  workspace 的 `default-members` 只有 SAIAI 程序，所有发布产物和交给验证脚本的 `saiai`
+  都单独用 `-p saiai` 构建。注意 `--workspace` 测试里的 SAIAI 集成测试
+  （`saiai_brand_contract.rs` 经 `CARGO_BIN_EXE_saiai`）运行的是带 `ui` 的 debug `saiai`；
+  不带 `ui` 的程序由 `-p saiai` 测试覆盖：日常 CI 的 Linux（`client-linux`）、Windows、macOS
+  任务各跑一次 `cargo test -p saiai`。
+  `check-no-management-page.py` 检查六个发布目标的 `cargo tree -p saiai` 中 `proxy-cli` 不带
+  `ui`/`default`（以单独的 `-p proxy-cli` 带 `ui` 作对照），检查构建出的程序不含页面标记
+  （以 workspace 测试构建出的 `aitp` 含标记作对照）、`saiai ui` 返回 `Unknown command`
+  （交叉构建的 Windows ARM64 只查字节）；
+  `verify-release.py --artifact` 对六个产物同样检查页面标记。内核的测试仍用 `--workspace`
+  运行（含 `ui` 的测试）。
+- 0.1.7 → 0.2.1 中 SAIAI（profiles 关、无 `ui`）可见的变化：`uninstall` 拒绝相对或含 `..`
+  的 `SAIAI_INSTALL_DIR`（什么都不删）；HOME/USERPROFILE 被改到别处时，只删落在该 HOME
+  内的隐式安装目录和运行中程序的目录；替换凭证的路径（Codex Replace/WebSocket、Desktop
+  占位、受管主机明文请求）还会去掉客户端带的 `x-api-key`；OpenAI trace 按值脱敏，短值
+  请求和超过 8 MiB 的正文只记长度与 SHA-256；Linux 自更新后服务改用替换后的安装路径
+  启动（之前可能是 `(deleted)` 路径），程序文件不存在时给出新的错误提示。
+
 实施顺序：
 
 | 阶段 | 内容 |
@@ -1078,7 +1108,7 @@ AITP 是公开内核（`tools/saiai-cli/kernel/`）自带的通用发行版：
   - ~~真实 `aitp update` 的完整黑盒（不访问 GitHub）~~：已完成（`kernel/tests/aitp_cli.rs`）。真实 `aitp` 经 `AITP_UPSTREAM_PROXY` 连到本地代理，代理接下 CONNECT 后自己扮演 github.com / release-assets 主机。测试 CA 通过程序既有的生产入口 `SSL_CERT_FILE`（在系统根之外追加信任）注入，只设在这个子进程的环境里；这不是测试专属能力，单元测试用的 `Egress::test_ca_pem` 才是仅测试构建存在的字段。覆盖 manifest → 重定向资产 → sha256/size → 候选探测 → 替换（Windows 经替换助手，等到状态文件 `updated:`），旧程序留作备份、不留候选；manifest 版本与候选 `--version` 不一致时拒绝替换、原程序不变、候选删除。Linux 的候选是测试里手写的最小静态 ELF（debug 版程序超过 64 MiB 上限）；macOS/Windows 用程序副本加尾部填充。
   - ~~独立内核 CI 中"二进制不含其他发行版名字"的测试不得跳过~~（已完成）：`the_program_carries_no_other_distribution_name` 不再跳过，在任何构建目录下都检查。它只把本次构建可能嵌入的、含该名字的绝对路径（包目录、程序所在 target 目录、`CARGO_HOME`/`RUSTUP_HOME`/`HOME`/`USERPROFILE` 的各级祖先及其规范化形式）精确地排除，比较时不分大小写、`/` 与 `\` 等同、去掉 `\\?\` 前缀；其余任何出现都判失败，并要求程序含 `AITP local installation CA`。工作区 CI 的三个平台（路径含该名字）和独立内核 CI 都实际检查。已知边界：与某个构建路径逐字相同（或以它开头）的字面量会被当作构建路径放过。
   - ~~uninstall 与更新的互斥~~：已完成，含 Windows 替换助手（见上文"并发"）。
-  - ~~AITP 发布构建对路径前缀做 remap，并核对产物不含构建目录名~~（已完成）：`kernel/scripts/build-release.sh` 用 `CARGO_ENCODED_RUSTFLAGS` 的 `--remap-path-prefix` 把 `HOME`、`RUSTUP_HOME`、`CARGO_HOME`、工作区和 target 目录映射到 `/aitp/{home,rustup,cargo,src,target}`，并向 `CFLAGS`/`CXXFLAGS`（及已设置的按目标区分的 C 标志变量）加 `-ffile-prefix-map`，构建 `--release --bin aitp`；目标（`--target`、`CARGO_BUILD_TARGET` 或宿主，只能一个）不是 Linux GNU 时拒绝，且总是显式传 `--target`（配置文件的 `build.target` 改不了它），产物在 `<target 目录>/<三元组>/release/aitp`，脚本把该路径输出到 stdout；因为 `CARGO_ENCODED_RUSTFLAGS` 会顶替配置文件里的 rustflags（如 Windows MSVC 的 `/Brepro`）。实测：Linux 发布构建原本只嵌入 `CARGO_HOME` 下的依赖源码路径（panic 位置）；AWS-LC 自己已映射其 C 源码路径，ring 不嵌入路径，C 标志是兜底。`verify-release.py --aitp-artifact PATH --build-dir DIR`（均可重复）要求 AITP 产物含全部 AITP 品牌标记、不含 SAIAI 名字（不分大小写），且不含构建目录及 `HOME`/`CARGO_HOME`/`RUSTUP_HOME` 的绝对路径（子串匹配，不分大小写、两种分隔符；只豁免完全落在中性前缀内的字节（中性前缀后须紧跟 `/`、NUL 或数据结尾，否则按普通路径处理，宁可误报），与 `/aitp/...` 重叠或是其开头部分的构建路径直接拒绝）。子模块化之前，CI 在独立内核步骤和单独的 `AITP release paths` 任务（工作区检出路径含 SAIAI 名字）中用该脚本构建并检查，后者还以普通发布构建为对照；内核改为 AITP 子模块后，这些检查由 AITP 自己的 CI（`scripts/check_release.py`）负责，本仓库 CI 不再构建 AITP 发布产物。SAIAI 发布构建不变，`--artifact` 语义不变。目前只覆盖 Linux（gnu），脚本对其他目标拒绝；macOS、Windows 和 musl 的 AITP 发布构建在建发布工作流时再实测并放开。
+  - ~~AITP 发布构建对路径前缀做 remap，并核对产物不含构建目录名~~（已完成）：`kernel/scripts/build-release.sh` 用 `CARGO_ENCODED_RUSTFLAGS` 的 `--remap-path-prefix` 把 `HOME`、`RUSTUP_HOME`、`CARGO_HOME`、工作区和 target 目录映射到 `/aitp/{home,rustup,cargo,src,target}`，并向 `CFLAGS`/`CXXFLAGS`（及已设置的按目标区分的 C 标志变量）加 `-ffile-prefix-map`，构建 `--release --bin aitp`；目标（`--target`、`CARGO_BUILD_TARGET` 或宿主，只能一个）不是 Linux GNU 时拒绝，且总是显式传 `--target`（配置文件的 `build.target` 改不了它），产物在 `<target 目录>/<三元组>/release/aitp`，脚本把该路径输出到 stdout；因为 `CARGO_ENCODED_RUSTFLAGS` 会顶替配置文件里的 rustflags（如 Windows MSVC 的 `/Brepro`）。实测：Linux 发布构建原本只嵌入 `CARGO_HOME` 下的依赖源码路径（panic 位置）；AWS-LC 自己已映射其 C 源码路径，ring 不嵌入路径，C 标志是兜底。`verify-release.py --aitp-artifact PATH --build-dir DIR`（均可重复）要求 AITP 产物含全部 AITP 品牌标记、不含 SAIAI 名字（不分大小写），且不含构建目录及 `HOME`/`CARGO_HOME`/`RUSTUP_HOME` 的绝对路径（子串匹配，不分大小写、两种分隔符；只豁免完全落在中性前缀内的字节（中性前缀后须紧跟 `/`、NUL 或数据结尾，否则按普通路径处理，宁可误报），与 `/aitp/...` 重叠或是其开头部分的构建路径直接拒绝）。子模块化之前，CI 在独立内核步骤和单独的 `AITP release paths` 任务（工作区检出路径含 SAIAI 名字）中用该脚本构建并检查，后者还以普通发布构建为对照；内核改为 AITP 子模块后，这些检查由 AITP 自己的 CI（`scripts/check_release.py`）负责，本仓库 CI 不再构建 AITP 发布产物。SAIAI 发布构建不变，`--artifact` 语义当时不变（内核 0.2 起另查管理页标记，见上文）。目前只覆盖 Linux（gnu），脚本对其他目标拒绝；macOS、Windows 和 musl 的 AITP 发布构建在建发布工作流时再实测并放开。
 - **D2 中改变 SAIAI 现有行为的修复**须满足：
   - 每个 PR 单列"SAIAI 用户可见的行为变化"，并说明只会少删或多拒绝；
   - 可能让现有 SAIAI 用户原地升级后功能失效的改动，先停下确认。
@@ -1104,7 +1134,7 @@ AITP 是公开内核（`tools/saiai-cli/kernel/`）自带的通用发行版：
 
 **核对方式**：以上面完整的 56 字符公钥文本为准（key id 只有 64 位，只用来快速对照，不能代替完整公钥）。维护者核对自己的 `.pub`：第一行是 `untrusted comment: minisign public key <key id>`，第二行逐字等于表中公钥；`python3 tools/saiai-cli/kernel/scripts/release_manifest.py keys` 打印当前品牌源码声明的 key id 和公钥（它读源码，不证明某个已下载或旧构建的程序用的是这些钥；程序是否内含它们由 `verify-release.py --aitp-artifact` 检查）；对已下载的 manifest 可用 `minisign -V -P <表中公钥> -m aitp-manifest.json` 独立验证。用户首次安装时，应通过与下载渠道独立控制的渠道核对这两段公钥文本：同一 GitHub 仓库的 README、Release 说明与下载地址属于同一控制渠道，不算独立来源；需要维护者另行在独立控制的地方（例如其他账号/站点）公布。
 
-**占位公钥与发布门禁**：`kernel/scripts/release_manifest.py` 的 `PLACEHOLDER_KEYS` 列出首发前用过的两把占位公钥（文本含 `PLACEHOLDER`，字节不是曲线上的点）。`kernel/scripts/build-release.sh` 在品牌含占位或不可用公钥时拒绝构建；`verify-release.py --aitp-artifact` 要求品牌公钥都是真实可用的、每个程序内含品牌全部公钥且不含占位公钥。真实公钥填入后已不再有放行开关；AITP 的 CI（子模块化之前为本仓库 CI）用一份把公钥换回占位的内核副本确认 `build-release.sh` 拒绝，用一个追加了占位公钥的程序副本确认发布检查拒绝，`verify-release.py` 还核对 CI 和 SAIAI 发布工作流里没有任何放行（AITP 自己的发布工作流在 D4 建立时再加同样的检查）。注意：普通的 `cargo build --release` 产出的 `aitp` 带的是当前源码里的公钥，程序本身不做发布检查；唯一的门禁是 `build-release.sh` + `verify-release.py`（含 `--aitp-manifest`），D4 发布工作流必须强制走这两步，不得用其他方式构建或上传发布产物。SAIAI 走 `GatewayChannel`，没有这些字段，更新行为不变。
+**占位公钥与发布门禁**：`kernel/scripts/release_manifest.py` 的 `PLACEHOLDER_KEYS` 列出首发前用过的两把占位公钥（文本含 `PLACEHOLDER`，字节不是曲线上的点）。`kernel/scripts/build-release.sh` 在品牌含占位或不可用公钥时拒绝构建；`verify-release.py --aitp-artifact` 要求品牌公钥都是真实可用的、每个程序内含品牌全部公钥且不含占位公钥。真实公钥填入后已不再有放行开关；AITP 的 CI（子模块化之前为本仓库 CI）用一份把公钥换回占位的内核副本确认 `build-release.sh` 拒绝，用一个追加了占位公钥的程序副本确认发布检查拒绝，`verify-release.py` 还核对 CI 和 SAIAI 发布工作流里没有任何放行（AITP 自己的发布工作流在 D4 建立时再加同样的检查）。注意：普通的 `cargo build --release` 产出的 `aitp` 带的是当前源码里的公钥，程序本身不做发布检查；唯一的门禁是 `build-release.sh` + `verify-release.py`（含 `--aitp-manifest`），D4 发布工作流必须强制走这两步，不得用其他方式构建或上传发布产物。SAIAI 走 `GatewayChannel`，没有这些字段，更新来源与签名机制不变。
 
 **一次性准备（维护者自己的电脑，离线）**：
 
@@ -1183,6 +1213,10 @@ AITP 是公开内核（`tools/saiai-cli/kernel/`）自带的通用发行版：
 - `init`（Claude）遇到 E1：最后一次运行的安装为准，照常备份后改写，并在标准输出
   说明接管自哪个程序、备份位置和切回方式（重新运行那个程序的安装）。后台服务的
   迁移写入和 `uninstall` 仍不改另一程序的设置。
+- 与 AITP 0.2 共存：AITP 的 Claude 设置里是它的本机密钥（不是 Key）。AITP `init` 接管
+  SAIAI 的设置、SAIAI `init` 接管 AITP 的设置，都按上一条处理；AITP 代理启动时把 Key
+  换成本机密钥的迁移写入在 E1 下拒绝，不改 SAIAI 的设置。AITP 的 `providers.json` 只在
+  AITP 自己的目录里，SAIAI 不读不写。
 
 **仅当品牌开启 `refuse_foreign_profiles` 时生效**（AITP 开，SAIAI 关）：
 

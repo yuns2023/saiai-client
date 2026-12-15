@@ -14,7 +14,10 @@ publish = false
 # this package's.
 [workspace]
 members = ["kernel"]
-default-members = [".", "kernel"]
+# Only the SAIAI program by default: building the kernel package in the same
+# invocation would turn its default feature `ui` back on for the program
+# (Cargo unifies features). The kernel's tests run with `--workspace`.
+default-members = ["."]
 
 [lib]
 name = "saiai"
@@ -44,7 +47,10 @@ name = "kernel_consumer"
 required-features = ["contract"]
 
 [dependencies]
-proxy-cli = { path = "kernel" }
+# Without the kernel's default feature `ui` (AITP's local management page,
+# provider profiles only): no `ui` command and no page bytes in this
+# program. Build the shipped program with `-p saiai` (see default-members).
+proxy-cli = { path = "kernel", default-features = false }
 anyhow = "1"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = true, features = ["clock"] }

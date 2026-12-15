@@ -79,6 +79,22 @@ jobs:
       - name: Test
         run: cargo test --locked --manifest-path tools/saiai-cli/Cargo.toml --workspace
 
+      # SAIAI uses the kernel without its default feature `ui` (AITP's local
+      # management page). Cargo unifies features within one invocation, so
+      # the program is built with `-p saiai`, never together with the kernel
+      # package; cargo tree confirms `ui` stays off for every release target.
+      # The marker control: the workspace test build above built `aitp` with
+      # the page.
+      - name: Verify the program is built without the management page
+        run: |
+          python3 scripts/saiai-cli/check-no-management-page.py tree --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl --target x86_64-apple-darwin --target aarch64-apple-darwin --target x86_64-pc-windows-msvc --target aarch64-pc-windows-msvc
+          python3 scripts/saiai-cli/check-no-management-page.py binary --expect-page tools/saiai-cli/target/debug/aitp
+
+      # The workspace run above tests a `saiai` built with `ui` (feature
+      # unification); the SAIAI tests again on the program as shipped.
+      - name: Test the program without the management page
+        run: cargo test --locked --manifest-path tools/saiai-cli/Cargo.toml -p saiai
+
       # The contract entries as an outside crate uses them (feature on, the
       # library built without cfg(test)); the steps above build without it.
       - name: Lint and test contract entries
@@ -170,6 +186,7 @@ jobs:
           chmod +x "dist/${{ matrix.asset }}"
           python3 scripts/saiai-cli/verify-linux-portability.py "dist/${{ matrix.asset }}"
           python3 scripts/saiai-cli/verify-release.py --artifact "dist/${{ matrix.asset }}"
+          python3 scripts/saiai-cli/check-no-management-page.py binary --run "dist/${{ matrix.asset }}"
           "dist/${{ matrix.asset }}" --version
           "dist/${{ matrix.asset }}" --help >/dev/null
 
