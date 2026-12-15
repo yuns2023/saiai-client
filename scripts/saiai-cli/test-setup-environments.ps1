@@ -239,6 +239,29 @@ $Body
     if ($unreachable.ExitCode -eq 0 -or -not $unreachable.Error.Contains('Run the same command with --verbose to see every step.')) {
         throw "failed download hid the hint: $($unreachable.Output) $($unreachable.Error)"
     }
+
+    # A SAIAI_INSTALL_DIR that `saiai uninstall` would refuse (relative,
+    # drive-relative, rooted without a drive, with a `..` component) is
+    # refused by setup and uninstall alike: exit 2 and the reason, before
+    # anything is downloaded, created or run. setup.cmd and the full table
+    # against the native client: test-windows-release.ps1.
+    if (Test-Path $calls) { Remove-Item $calls }
+    $relativeName = 'TEST_ONLY_REFUSED_INSTALL_' + [guid]::NewGuid().ToString('N')
+    foreach ($refused in @($relativeName, ".\$relativeName", "..\$relativeName", "C:$relativeName", "\$relativeName", (Join-Path $temporary "a\..\$relativeName"))) {
+        $refusedEnvironment = $setupEnvironment.Clone()
+        $refusedEnvironment.SAIAI_INSTALL_DIR = $refused
+        $refusedEnvironment.SAIAI_DOWNLOAD_BASE = ([Uri](Join-Path $temporary 'missing')).AbsoluteUri
+        foreach ($form in @("exit (Invoke-Saiai 'https://gateway.example.test' 'TEST_ONLY_KEY')", "Invoke-Saiai 'https://gateway.example.test' 'TEST_ONLY_KEY'`r`nexit `$LASTEXITCODE", "exit (Invoke-Saiai uninstall --yes)")) {
+            $result = Invoke-WrapperChild $form $refusedEnvironment
+            if ($result.ExitCode -ne 2 -or -not $result.Error.Contains("SAIAI_INSTALL_DIR must be an absolute path without ``..`` components, got $refused; nothing was changed.") -or
+                $result.Output.Contains('Installing') -or $result.Output.Contains('downloading') -or (Test-Path $calls)) {
+                throw "SAIAI_INSTALL_DIR=$refused was not refused by $($form): $($result.ExitCode) $($result.Output) $($result.Error)"
+            }
+        }
+    }
+    foreach ($directory in @((Join-Path $temporary $relativeName), (Join-Path (Split-Path -Parent $temporary) $relativeName), (Join-Path $PWD $relativeName))) {
+        if (Test-Path -LiteralPath $directory) { throw "a refused SAIAI_INSTALL_DIR was created: $directory" }
+    }
     Write-Host 'Windows wrapper short and --verbose output passed; no real service or network operations'
 }
 finally {

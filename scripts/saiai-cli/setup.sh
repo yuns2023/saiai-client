@@ -22,7 +22,8 @@ shown.
 Environment:
   SAIAI_DOWNLOAD_BASE  Flat manifest/asset base URL
                        (default: https://api.saiai.top/saiai-cli)
-  SAIAI_INSTALL_DIR    Install directory (default: ~/.local/bin)
+  SAIAI_INSTALL_DIR    Install directory, an absolute path without `..`
+                       (default: ~/.local/bin)
   SAIAI_SKIP_START=1   Configure without starting the proxy service
 EOF
 }
@@ -30,7 +31,27 @@ EOF
 DEFAULT_DOWNLOAD_BASE="https://api.saiai.top/saiai-cli"
 DOWNLOAD_BASE="${SAIAI_DOWNLOAD_BASE:-${DEFAULT_DOWNLOAD_BASE}}"
 DOWNLOAD_BASE="${DOWNLOAD_BASE%/}"
-INSTALL_DIR="${SAIAI_INSTALL_DIR:-${HOME:?HOME is required}/.local/bin}"
+# SAIAI_INSTALL_DIR as `saiai uninstall` reads it (kernel src/lib.rs
+# env_dir_override, src/uninstall.rs explicit_install_dir_ok): empty or only
+# whitespace means unset; any other value must be an absolute path without a
+# `..` component, or the uninstall refuses it and removes nothing. Setup and
+# uninstall refuse such a value too (check_install_dir), so nothing is ever
+# installed where `saiai uninstall` will not go. Both tests run on bytes in
+# the C locale: only ASCII whitespace is blank, as a locale may take other
+# bytes for spaces that the kernel reads as a relative path. A value of only
+# non-ASCII spaces (unset for the kernel) is therefore refused, never
+# installed to.
+install_dir_blank() (
+  LC_ALL=C
+  case "$1" in
+    *[![:space:]]*) exit 1 ;;
+  esac
+)
+install_dir_override=""
+if ! install_dir_blank "${SAIAI_INSTALL_DIR:-}"; then
+  install_dir_override="${SAIAI_INSTALL_DIR}"
+fi
+INSTALL_DIR="${install_dir_override:-${HOME:?HOME is required}/.local/bin}"
 # 1 shows every wrapper step. Uninstall keeps all of its output; setup sets
 # this from --verbose below.
 verbose=1
@@ -47,6 +68,30 @@ detail() {
 note() {
   if [ "${verbose}" = 0 ]; then
     printf '%s\n' "$*" >&2
+  fi
+}
+
+# Whether `saiai uninstall` accepts the directory $1: absolute, with no `..`
+# component (`/` is the only separator), read as bytes (C locale).
+install_dir_accepted() (
+  LC_ALL=C
+  case "$1" in
+    /*) ;;
+    *) exit 1 ;;
+  esac
+  case "/$1/" in
+    */../*) exit 1 ;;
+  esac
+)
+
+# Exit 2 unless SAIAI_INSTALL_DIR is unset or a directory `saiai uninstall`
+# accepts.
+check_install_dir() {
+  if [ -n "${install_dir_override}" ] && ! install_dir_accepted "${install_dir_override}"; then
+    printf '%s\n' \
+      "SAIAI_INSTALL_DIR must be an absolute path without \`..\` components, got ${install_dir_override}; nothing was changed." \
+      "Set it to the full path of the directory (as \`saiai uninstall\` requires), or unset it to use the default ~/.local/bin." >&2
+    exit 2
   fi
 }
 
@@ -254,6 +299,7 @@ if [ "${1:-}" = "uninstall" ]; then
         ;;
     esac
   done
+  check_install_dir
   # The native client also removes the directory it runs from. A client found
   # only on PATH may be another install of this account, so use it only for
   # the account's own HOME with no install directory override: a redirected
@@ -272,12 +318,12 @@ if [ "${1:-}" = "uninstall" ]; then
       /*) ;;
       *) account_home="" ;;
     esac
-    if [ -n "${SAIAI_INSTALL_DIR:-}" ] || [ -z "${account_home}" ] ||
+    if [ -n "${install_dir_override}" ] || [ -z "${account_home}" ] ||
       [ ! -d "${account_home}" ] || [ ! -d "${HOME}" ] ||
       [ ! "${HOME}" -ef "${account_home}" ]; then
       # Quiet when PATH names a candidate that is tried anyway.
       path_listed=0
-      for known in ${SAIAI_INSTALL_DIR:+"${SAIAI_INSTALL_DIR}/saiai"} "${HOME}/.local/bin/saiai"; do
+      for known in ${install_dir_override:+"${install_dir_override}/saiai"} "${HOME}/.local/bin/saiai"; do
         if [ "${path_candidate}" -ef "${known}" ]; then
           path_listed=1
           break
@@ -290,7 +336,7 @@ if [ "${1:-}" = "uninstall" ]; then
     fi
   fi
   executor=""
-  for candidate in ${SAIAI_INSTALL_DIR:+"${SAIAI_INSTALL_DIR}/saiai"} "${HOME}/.local/bin/saiai" "${path_candidate}"; do
+  for candidate in ${install_dir_override:+"${install_dir_override}/saiai"} "${HOME}/.local/bin/saiai" "${path_candidate}"; do
     if [ -n "${candidate}" ] && [ -f "${candidate}" ] && [ -x "${candidate}" ] &&
       probe="$("${candidate}" uninstall --dry-run --yes "$@" 2>/dev/null </dev/null)"; then
       case $'\n'"${probe}"$'\n' in
@@ -364,6 +410,7 @@ if [ "${1:-}" = "uninstall" ]; then
   usage
   exit 2
 fi
+check_install_dir
 
 # macOS: setup writes the current user's profile and loads a LaunchAgent in
 # that user's login session; root has neither (`launchctl bootstrap gui/0`

@@ -1952,6 +1952,54 @@ def verify_artifacts_carry_no_aitp_brand(artifacts: list[Path]) -> None:
         print(f"{len(artifacts)} release artifact(s) carry no AITP brand data and no management page")
 
 
+# IMAGE_FILE_HEADER.Machine each Windows release asset must carry.
+PE_MACHINES = {
+    "saiai-windows-x86_64.exe": (0x8664, "IMAGE_FILE_MACHINE_AMD64"),
+    "saiai-windows-aarch64.exe": (0xAA64, "IMAGE_FILE_MACHINE_ARM64"),
+}
+
+
+def pe_machine(path: Path) -> int:
+    """IMAGE_FILE_HEADER.Machine of the PE image at `path`: the DOS header's
+    e_lfanew (offset 0x3C) points at "PE\\0\\0", followed by the file header
+    whose first field is Machine. Anything else is not a PE image. Reads only
+    the two headers."""
+    with path.open("rb") as handle:
+        dos = handle.read(0x40)
+        require(len(dos) == 0x40 and dos[:2] == b"MZ", "is not a PE image (no DOS header)")
+        offset = int.from_bytes(dos[0x3C:0x40], "little")
+        handle.seek(offset)
+        header = handle.read(24)
+    # After the 64-byte DOS header, with the signature and the whole 20-byte
+    # file header in the file.
+    require(
+        0x40 <= offset and len(header) == 24 and header[:4] == b"PE\0\0",
+        "is not a PE image (no PE header)",
+    )
+    return int.from_bytes(header[4:6], "little")
+
+
+def verify_artifact_architectures(artifacts: list[Path]) -> None:
+    """Each Windows release asset is a PE image for its own architecture
+    (x86_64: AMD64, aarch64: ARM64), so a mixed-up or cross-built asset
+    cannot ship under the other name. Other assets are not PE images."""
+    checked = 0
+    for artifact in artifacts:
+        expected = PE_MACHINES.get(artifact.name)
+        if expected is None:
+            continue
+        require(artifact.is_file(), f"release artifact is missing: {artifact}")
+        machine, name = expected
+        try:
+            actual = pe_machine(artifact)
+        except AssertionError as error:
+            raise AssertionError(f"{artifact} {error}") from error
+        require(actual == machine, f"{artifact} is a PE image for machine {actual:#06x}, not {name} ({machine:#06x})")
+        checked += 1
+    if checked:
+        print(f"{checked} Windows release artifact(s) carry the PE machine type of their architecture")
+
+
 OTHER_DISTRIBUTION_NAME = b"saiai"
 
 
@@ -2062,7 +2110,8 @@ def main() -> int:
         action="append",
         default=[],
         type=Path,
-        help="built SAIAI program that must not carry AITP brand data (repeatable)",
+        help="built SAIAI program that must not carry AITP brand data (repeatable); "
+        "saiai-windows-x86_64.exe and saiai-windows-aarch64.exe are also checked for their PE machine type",
     )
     parser.add_argument(
         "--aitp-artifact",
@@ -2098,6 +2147,7 @@ def main() -> int:
     verify_workflows_and_docs()
     verify_no_non_test_credentials()
     verify_artifacts_carry_no_aitp_brand(arguments.artifact)
+    verify_artifact_architectures(arguments.artifact)
     verify_aitp_artifacts(arguments.aitp_artifact, arguments.build_dir)
     verify_aitp_signing_keys(arguments.aitp_artifact)
     if arguments.aitp_manifest is not None:

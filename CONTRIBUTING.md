@@ -51,15 +51,21 @@ python3 scripts/saiai-cli/check-kernel-submodule.py   # 钉住的提交已检出
 测试和 AITP 发布构建由 AITP 自己的 CI 负责。
 
 内核目录中不得出现 SAIAI 名字（`scan-kernel-names.py` 与 `saiai_source_contract`
-检查子模块内容，只跳过其 git 元数据），也不得引用内核目录以外的文件；SAIAI 的取值
-只放在 `tools/saiai-cli/src/brand_saiai.rs`，由薄壳测试冻结。
+检查子模块内容，跳过其 git 元数据；后者还跳过本地构建目录 `kernel/target`），也不得
+引用内核目录以外的文件；SAIAI 的取值只放在 `tools/saiai-cli/src/brand_saiai.rs`，
+由薄壳测试冻结。合约钉住的是内核的接口和行为，不是文件布局：要求的字面量、`BRAND.env`
+字段的读取点等只要求出现在内核某个生产源文件（或指定函数）里，AITP 在内核内部挪动
+代码不会让 SAIAI 变红。
 
 内核文件引用扫描是保守的（按 token 检查，宁可误拒）：
 
-- `include_str!` / `include_bytes!` 只接受同目录文件名的普通字符串字面量；
-  子目录、`..`、转义、raw string（`r"..."`）、`concat!`/`env!` 等计算路径都会被拒。
-- `#[path = ...]`（含 `cfg_attr` 内）只接受同目录的 `.rs` 文件，且不能挂在内联
-  `mod x { }` 上；不允许 `include!`。
+- `include_str!` / `include_bytes!` 只接受普通字符串字面量写的相对路径：用 `/` 分隔，
+  可以有子目录和 `..`，每段只含 ASCII 字母、数字、`_`、`-`、`.`（不能是空段，除 `..` 外
+  不能只由点组成，最后一段是文件名）。路径从所在源文件的目录逐段解析，任何一步都不能离开 `kernel/`、不能进入
+  顶层的 `target`/`.git`（不分大小写）、不能经过符号链接，终点必须是内核树中的普通文件。绝对路径、
+  反斜杠（因而也没有转义）、raw string（`r"..."`）、`concat!`/`env!` 等计算路径都会被拒。
+- `#[path = ...]`（含 `cfg_attr` 内）按同样的规则解析，且必须指向 `.rs` 文件；不能
+  挂在内联 `mod x { }` 上，也不能写在内联模块内部；不允许 `include!`。
 - `include`、`include_str`、`include_bytes` 这三个名字只能以直接调用的形式出现：
   作为参数传给其他宏、`use ... as` 别名等写法会被拒，即使与内置宏同名的标识符
   并非用于读取文件。

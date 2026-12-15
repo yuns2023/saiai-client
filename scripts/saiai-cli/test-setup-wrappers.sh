@@ -645,6 +645,82 @@ test ! -e "${outside_log}"
 test ! -e "${invoked}"
 grep -Fq "Not using ${outside_bin}/saiai from PATH: HOME or SAIAI_INSTALL_DIR is overridden" "${output}"
 
+# SAIAI_INSTALL_DIR follows `saiai uninstall`'s rule (kernel src/uninstall.rs
+# explicit_install_dir_ok, src/lib.rs env_dir_override): a value it would
+# refuse is refused by setup and by uninstall, before any download or client
+# run (exit 2); one it accepts installs there; only whitespace is unset.
+rm -f "${install_dir}/saiai"
+for refused in "relative" "./install" "../install" "." ".." "~/install" "C:\\install" \
+  "/opt/../install" "${temporary}/a/.." "${temporary}/a/../install" "/.." "${temporary}//../install" \
+  " ${temporary}/install"; do
+  for form in setup uninstall; do
+    curl_before="$(wc -l <"${curl_log}")"
+    set +e
+    if [ "${form}" = setup ]; then
+      SAIAI_TEST_INSTALL_DIR="${refused}" run_setup "https://gateway.example.test" "TEST_ONLY_KEY"
+    else
+      SAIAI_TEST_INSTALL_DIR="${refused}" run_setup uninstall --yes
+    fi
+    refused_status=$?
+    set -e
+    if [ "${refused_status}" -ne 2 ] ||
+      ! grep -Fxq "SAIAI_INSTALL_DIR must be an absolute path without \`..\` components, got ${refused}; nothing was changed." "${output}"; then
+      echo "${form} did not refuse SAIAI_INSTALL_DIR=${refused} (exit ${refused_status}):" >&2
+      cat "${output}" >&2
+      exit 1
+    fi
+    test "$(wc -l <"${curl_log}")" -eq "${curl_before}"
+    test ! -e "${invoked}"
+  done
+done
+test ! -e "${install_dir}/saiai"
+for accepted in "${temporary}/accepted/./a" "${temporary}/accepted/..b" "${temporary}/accepted/b.." \
+  "${temporary}/accepted/..." "${temporary}//accepted/c/" "${temporary}/accepted/d "; do
+  SAIAI_TEST_INSTALL_DIR="${accepted}" run_setup "https://gateway.example.test" "TEST_ONLY_KEY"
+  test -x "${accepted}/saiai"
+  SAIAI_TEST_INSTALL_DIR="${accepted}" run_setup uninstall --dry-run
+  mapfile -t accepted_invocation <"${invoked}"
+  test "${accepted_invocation[*]:2}" = "uninstall --dry-run"
+done
+# Only ASCII whitespace is blank, read as bytes whatever the locale: a value
+# of non-ASCII spaces (U+3000, U+00A0, U+0085) or of bytes that are not
+# UTF-8 (EUC-JP's full-width space \xA1\xA1) is refused like any relative
+# path, in a UTF-8 locale too (where Bash counts U+3000 as a space).
+utf8_locale=""
+if locale -a 2>/dev/null | grep -Eqix 'C\.utf-?8'; then
+  utf8_locale="$(locale -a | grep -Eix 'C\.utf-?8' | sed -n 1p)"
+fi
+for refused in $'\xa1\xa1' $'\xe3\x80\x80' $'\xc2\xa0' $'\xc2\x85' $' \xe3\x80\x80\t'; do
+  for form in setup uninstall; do
+    curl_before="$(wc -l <"${curl_log}")"
+    set +e
+    if [ "${form}" = setup ]; then
+      LC_ALL="${utf8_locale:-C}" SAIAI_TEST_INSTALL_DIR="${refused}" run_setup "https://gateway.example.test" "TEST_ONLY_KEY"
+    else
+      LC_ALL="${utf8_locale:-C}" SAIAI_TEST_INSTALL_DIR="${refused}" run_setup uninstall --yes
+    fi
+    refused_status=$?
+    set -e
+    if [ "${refused_status}" -ne 2 ] ||
+      ! LC_ALL=C grep -Fxq "SAIAI_INSTALL_DIR must be an absolute path without \`..\` components, got ${refused}; nothing was changed." "${output}"; then
+      echo "${form} did not refuse SAIAI_INSTALL_DIR=$(printf '%q' "${refused}") (exit ${refused_status}, locale ${utf8_locale:-C}):" >&2
+      cat -v "${output}" >&2
+      exit 1
+    fi
+    test "$(wc -l <"${curl_log}")" -eq "${curl_before}"
+    test ! -e "${invoked}"
+  done
+done
+# Only whitespace: the default directory, as the native client reads it.
+for unset_value in " " "$(printf '\t \t')"; do
+  rm -rf "${home}/.local/bin"
+  SAIAI_TEST_INSTALL_DIR="${unset_value}" run_setup "https://gateway.example.test" "TEST_ONLY_KEY"
+  test -x "${home}/.local/bin/saiai"
+  SAIAI_TEST_INSTALL_DIR="${unset_value}" run_setup uninstall --dry-run
+  mapfile -t unset_invocation <"${invoked}"
+  test "${unset_invocation[*]:2}" = "uninstall --dry-run"
+done
+
 if [ -e "${path_guard_log}" ]; then
   echo "the wrapper ran a SAIAI client found on PATH:" >&2
   cat "${path_guard_log}" >&2
