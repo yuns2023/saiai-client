@@ -987,7 +987,9 @@ installed hash != manifest hash
 段（Windows 上按 Rust 的路径规则：`C:\x`、`\\server\share\x`、`\\?\...` 是绝对路径，
 `C:x`、`\x`、`.\x`、`..\x` 不是）。三个 wrapper 在安装和 `uninstall` 时都先拒绝不符合的值
 （退出码 2，下载、建目录、运行客户端之前），不会装到以后卸载不了的位置，也不会把这样的值交给
-旧客户端去卸载。`setup.cmd` 调用 PowerShell 读取该环境变量来判断，cmd 不展开它。
+旧客户端去卸载。`setup.cmd` 调用 PowerShell 直接读取该环境变量来判断，cmd 不把它拼进
+校验命令。`setup.sh` 的“只含空白”按当前 locale 的 `[[:space:]]` 判断：只含其他 Unicode
+空白（如 NBSP）的值内核当作未设置，wrapper 当作相对路径拒绝（更严，不会装到别处）。
 
 Windows 上正在运行的 `saiai.exe` 不能覆盖自身。`saiai update` 因此启动独立
 helper，在原进程退出后自动替换、保留带时间戳的备份并按需刷新服务；用户不应运行

@@ -33,7 +33,9 @@ DOWNLOAD_BASE="${SAIAI_DOWNLOAD_BASE:-${DEFAULT_DOWNLOAD_BASE}}"
 DOWNLOAD_BASE="${DOWNLOAD_BASE%/}"
 # SAIAI_INSTALL_DIR as `saiai uninstall` reads it (kernel src/lib.rs
 # env_dir_override, src/uninstall.rs explicit_install_dir_ok): empty or only
-# whitespace means unset; any other value must be an absolute path without a
+# whitespace means unset (here [[:space:]] of the current locale; a value of
+# only other Unicode spaces is refused below, never installed to); any other
+# value must be an absolute path without a
 # `..` component, or the uninstall refuses it and removes nothing. Setup and
 # uninstall refuse such a value too (check_install_dir), so nothing is ever
 # installed where `saiai uninstall` will not go.

@@ -350,6 +350,9 @@ class WindowsArchitectureTests(unittest.TestCase):
             ("file header one byte short", truncated_header),
             ("no PE signature", valid.replace(b"PE\0\0", b"PE\0\1", 1)),
             ("e_lfanew zero", valid[:0x3C] + bytes(4) + valid[0x40:]),
+            # A signature and machine planted inside the DOS header.
+            ("e_lfanew inside the DOS header", self.image(0xAA64, offset=0x10)),
+            ("e_lfanew at 2", self.image(0xAA64, offset=2)),
         ):
             with self.subTest(label), self.assertRaisesRegex(AssertionError, "is not a PE image"):
                 self.check("saiai-windows-aarch64.exe", data)

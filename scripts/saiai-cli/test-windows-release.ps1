@@ -286,6 +286,7 @@ exit 0
         @('C:\', 'valid'), @('C:\TEST_ONLY_SAIAI\.\bin', 'valid'), @('C:\TEST_ONLY_SAIAI\..bin', 'valid'),
         @('C:\TEST_ONLY_SAIAI\bin..', 'valid'), @('C:\TEST_ONLY_SAIAI\...\bin', 'valid'), @('C:\TEST_ONLY_SAIAI\bin ', 'valid'),
         @('C:\TEST_ONLY_SAIAI\a&b (x) %PATH%\bin', 'valid'),
+        @("C:\TEST_ONLY_SAIAI\.$([char]0x200B).\bin", 'valid'), @('\\?\C:', 'valid'),
         @('\\localhost\TEST_ONLY_SHARE\bin', 'valid'), @('//localhost/TEST_ONLY_SHARE/bin', 'valid'), @('\\localhost\TEST_ONLY_SHARE', 'valid'),
         @('\\?\C:\TEST_ONLY_SAIAI\bin', 'valid'), @('\\?\C:\TEST_ONLY_SAIAI/..\bin', 'valid'),
         @('\\?\UNC\localhost\TEST_ONLY_SHARE\bin', 'valid'), @('\\?\UNC\localhost\..\bin', 'valid'), @('\\localhost\..\bin', 'valid'),
@@ -296,6 +297,7 @@ exit 0
         @('C:\..', 'invalid'), @('C:\TEST_ONLY_SAIAI/..\bin', 'invalid'), @('\\localhost\TEST_ONLY_SHARE\a\..\bin', 'invalid'),
         @('\\localhost', 'invalid'), @('\\localhost\', 'invalid'), @('\\', 'invalid'), @('\\?\C:\TEST_ONLY_SAIAI\..\bin', 'invalid'),
         @('\\?\C:/..', 'invalid'), @('//?/C:/TEST_ONLY_SAIAI/../bin', 'invalid'), @('\\.\TEST_ONLY_DEVICE\..\bin', 'invalid'),
+        @('\\?\unc\localhost\..\bin', 'invalid'),
         @(' C:\TEST_ONLY_SAIAI\bin', 'invalid'), @('~\bin', 'invalid'), @('%LOCALAPPDATA%\bin', 'invalid'), @('..\a&b (x)\bin', 'invalid'),
         @(' ', 'unset'), @("`t ", 'unset')
     )
@@ -303,7 +305,7 @@ exit 0
     $casesPath = Join-Path $temporary "install-dir-cases.json"
     [IO.File]::WriteAllText($casesPath, (ConvertTo-Json -InputObject @($installDirCases | ForEach-Object { $_[0] }) -Compress), [Text.Encoding]::UTF8)
     $legacyStatesScript = Join-Path $temporary "install-dir-states.ps1"
-    [IO.File]::WriteAllText($legacyStatesScript, ". '$legacySetup'`r`n`$values = Get-Content -LiteralPath '$($casesPath.Replace("'", "''"))' -Raw -Encoding UTF8 | ConvertFrom-Json`r`nforeach (`$value in `$values) { Get-SaiaiInstallDirectoryState -Value `$value }`r`n")
+    [IO.File]::WriteAllText($legacyStatesScript, ". '$legacySetup'`r`n`$values = Get-Content -LiteralPath '$($casesPath.Replace("'", "''"))' -Raw -Encoding UTF8 | ConvertFrom-Json`r`nforeach (`$value in `$values) { Get-SaiaiInstallDirectoryState -Value `$value }`r`n", [Text.Encoding]::UTF8)
     $legacyStates = Invoke-SaiaiProcess -Path $legacyPowerShell -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $legacyStatesScript) -TimeoutMilliseconds 60000
     Assert-Saiai ($legacyStates.ExitCode -eq 0) "Windows PowerShell 5.1 could not read the install directory states: $($legacyStates.Output)"
     $legacyStateLines = @($legacyStates.Output -split "`r?`n" | Where-Object { $_ -ne "" })
@@ -330,10 +332,28 @@ exit 0
         }
         else {
             Assert-Saiai (-not $native.Output.Contains($refusal)) "saiai uninstall refused SAIAI_INSTALL_DIR=$shown that the wrappers accept: $($native.Output)"
-            Assert-Saiai ($expected -cne "unset" -or $native.ExitCode -eq 0) "saiai uninstall dry run failed with SAIAI_INSTALL_DIR=$shown (exit $($native.ExitCode)): $($native.Output)"
+            # A plain drive path or none: the dry run itself succeeds (UNC and
+            # device paths may fail later, on the file system).
+            if ($expected -ceq "unset" -or $value -cmatch '^[A-Za-z]:[\\/]') {
+                Assert-Saiai ($native.ExitCode -eq 0 -and $native.Output.Contains("SAIAI uninstall plan")) "saiai uninstall dry run failed with SAIAI_INSTALL_DIR=$shown (exit $($native.ExitCode)): $($native.Output)"
+            }
             # Nothing is installed there: setup.cmd gets past the check.
             Assert-Saiai ($cmdUninstall.ExitCode -eq 1 -and $cmdUninstall.Output.Contains("SAIAI is not installed") -and -not $cmdUninstall.Output.Contains($refusal)) "setup.cmd refused SAIAI_INSTALL_DIR=$shown (exit $($cmdUninstall.ExitCode)): $($cmdUninstall.Output)"
         }
+    }
+    # setup.cmd uses an accepted value as given (not the default directory):
+    # a client placed there runs.
+    foreach ($directory in @((Join-Path $temporary "cmd valid a&b (x) %PATH%\.\bin"), (Join-Path $temporary "cmd-valid\..b\bin"))) {
+        $null = New-Item -ItemType Directory -Path $directory -Force
+        Copy-Item -LiteralPath $binary -Destination (Join-Path $directory "saiai.exe")
+        $env:SAIAI_INSTALL_DIR = $directory
+        try {
+            $cmdAccepted = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, "uninstall", "--dry-run") -TimeoutMilliseconds 60000
+        }
+        finally {
+            $env:SAIAI_INSTALL_DIR = $install
+        }
+        Assert-Saiai ($cmdAccepted.ExitCode -eq 0 -and $cmdAccepted.Output.Contains("SAIAI uninstall plan")) "setup.cmd did not use SAIAI_INSTALL_DIR=[$directory]: $($cmdAccepted.Output)"
     }
     # A refused value stops setup.cmd before anything is downloaded or created.
     $refusedRelative = "TEST_ONLY_RELATIVE_INSTALL"

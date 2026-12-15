@@ -83,7 +83,8 @@ function Get-SaiaiInstallDirectoryState {
         $code = [int]$Value[$Index]
         return ($code -ge 65 -and $code -le 90) -or ($code -ge 97 -and $code -le 122)
     }
-    # std's parse_prefix reads its first 8 characters with / as \.
+    # std's parse_prefix reads its first 8 bytes with / as \. Every prefix it
+    # matches is ASCII, so counting UTF-16 characters here finds the same.
     $head = $Value.Substring(0, [Math]::Min(8, $Value.Length)).Replace('/', '\')
     $verbatim = $false
     $prefixLength = -1
@@ -130,7 +131,9 @@ function Get-SaiaiInstallDirectoryState {
     if (& $isSeparator $prefixLength) { $rest = $rest.Substring(1) }
     [char[]]$separators = if ($verbatim) { '\' } else { '\/' }
     foreach ($component in $rest.Split($separators)) {
-        if ($component -ceq "..") { return "invalid" }
+        # Ordinal: -ceq compares strings by culture, which may ignore
+        # characters such as U+200B that Rust compares byte for byte.
+        if ([string]::Equals($component, "..", $ordinal)) { return "invalid" }
     }
     return "valid"
 }

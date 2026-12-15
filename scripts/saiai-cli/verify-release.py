@@ -1965,9 +1965,10 @@ def pe_machine(data: bytes) -> int:
     whose first field is Machine. Anything else is not a PE image."""
     require(len(data) >= 0x40 and data[:2] == b"MZ", "is not a PE image (no DOS header)")
     offset = int.from_bytes(data[0x3C:0x40], "little")
-    # The signature and the whole 20-byte file header must be in the file.
+    # After the 64-byte DOS header, with the signature and the whole 20-byte
+    # file header in the file.
     require(
-        offset + 24 <= len(data) and data[offset : offset + 4] == b"PE\0\0",
+        0x40 <= offset and offset + 24 <= len(data) and data[offset : offset + 4] == b"PE\0\0",
         "is not a PE image (no PE header)",
     )
     return int.from_bytes(data[offset + 4 : offset + 6], "little")
@@ -2104,7 +2105,8 @@ def main() -> int:
         action="append",
         default=[],
         type=Path,
-        help="built SAIAI program that must not carry AITP brand data (repeatable)",
+        help="built SAIAI program that must not carry AITP brand data (repeatable); "
+        "saiai-windows-x86_64.exe and saiai-windows-aarch64.exe are also checked for their PE machine type",
     )
     parser.add_argument(
         "--aitp-artifact",
