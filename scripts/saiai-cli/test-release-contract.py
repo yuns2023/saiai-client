@@ -295,6 +295,79 @@ class OptionalClaudeContractTests(unittest.TestCase):
                         VERIFIER.verify_workflows_and_docs()
 
 
+class WindowsArchitectureTests(unittest.TestCase):
+    """--artifact: each Windows asset is a PE image of its own machine type;
+    malformed images are refused, not misread."""
+
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+
+    def tearDown(self) -> None:
+        self.directory.cleanup()
+
+    @staticmethod
+    def image(machine: int, offset: int = 0x80, size: int = 0x200) -> bytes:
+        data = bytearray(size)
+        data[:2] = b"MZ"
+        data[0x3C:0x40] = offset.to_bytes(4, "little")
+        data[offset : offset + 4] = b"PE\0\0"
+        data[offset + 4 : offset + 6] = machine.to_bytes(2, "little")
+        return bytes(data)
+
+    def check(self, name: str, data: bytes) -> None:
+        artifact = Path(self.directory.name) / name
+        artifact.write_bytes(data)
+        VERIFIER.verify_artifact_architectures([artifact])
+
+    def test_accepts_each_asset_with_its_machine(self) -> None:
+        self.check("saiai-windows-x86_64.exe", self.image(0x8664))
+        self.check("saiai-windows-aarch64.exe", self.image(0xAA64))
+        # The header may sit anywhere in the file, up to its very end.
+        self.check("saiai-windows-aarch64.exe", self.image(0xAA64, offset=0x200 - 24))
+
+    def test_rejects_the_other_or_an_unknown_machine(self) -> None:
+        for name, machine in (
+            ("saiai-windows-x86_64.exe", 0xAA64),
+            ("saiai-windows-aarch64.exe", 0x8664),
+            ("saiai-windows-aarch64.exe", 0x014C),  # i386
+            ("saiai-windows-aarch64.exe", 0xA641),  # ARM64EC
+            ("saiai-windows-x86_64.exe", 0),
+        ):
+            with self.subTest(name=name, machine=machine), self.assertRaisesRegex(AssertionError, "not IMAGE_FILE_MACHINE_"):
+                self.check(name, self.image(machine))
+
+    def test_rejects_malformed_images(self) -> None:
+        valid = self.image(0xAA64)
+        truncated_header = self.image(0xAA64, offset=0x200 - 23)
+        for label, data in (
+            ("empty", b""),
+            ("too short for e_lfanew", b"MZ" + bytes(0x3D)),
+            ("no MZ", b"ZM" + valid[2:]),
+            ("ELF", b"\x7fELF" + valid[4:]),
+            ("e_lfanew past the end", valid[:0x3C] + (0x1000).to_bytes(4, "little") + valid[0x40:]),
+            ("e_lfanew overflowing", valid[:0x3C] + (0xFFFFFFFF).to_bytes(4, "little") + valid[0x40:]),
+            ("file header cut short", truncated_header[: 0x200 - 1]),
+            ("file header one byte short", truncated_header),
+            ("no PE signature", valid.replace(b"PE\0\0", b"PE\0\1", 1)),
+            ("e_lfanew zero", valid[:0x3C] + bytes(4) + valid[0x40:]),
+        ):
+            with self.subTest(label), self.assertRaisesRegex(AssertionError, "is not a PE image"):
+                self.check("saiai-windows-aarch64.exe", data)
+
+    def test_rejects_a_missing_windows_asset(self) -> None:
+        with self.assertRaisesRegex(AssertionError, "release artifact is missing"):
+            VERIFIER.verify_artifact_architectures([Path(self.directory.name) / "saiai-windows-x86_64.exe"])
+
+    def test_leaves_other_assets_to_their_own_checks(self) -> None:
+        self.check("saiai-linux-x86_64", b"\x7fELF")
+        self.check("saiai-macos-aarch64", b"")
+
+    def test_runs_for_every_artifact_argument(self) -> None:
+        main = VERIFIER.text("scripts/saiai-cli/verify-release.py")
+        self.assertIn("    verify_artifact_architectures(arguments.artifact)\n", main)
+        self.assertEqual(set(VERIFIER.PE_MACHINES), {asset for asset in VERIFIER.ASSETS if asset.endswith(".exe")})
+
+
 class AitpArtifactTests(unittest.TestCase):
     """--aitp-artifact on synthetic programs: AITP brand data present, no
     other distribution name, no build machine path in any case or with

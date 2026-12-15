@@ -982,6 +982,13 @@ installed hash != manifest hash
   -> 下载并校验 -> 原子替换二进制 -> 初始化并启动服务
 ```
 
+`SAIAI_INSTALL_DIR` 按 `saiai uninstall` 的规则读取（内核 `env_dir_override` 与
+`explicit_install_dir_ok`）：空值或只含空白等于未设置；其余值必须是绝对路径且没有 `..`
+段（Windows 上按 Rust 的路径规则：`C:\x`、`\\server\share\x`、`\\?\...` 是绝对路径，
+`C:x`、`\x`、`.\x`、`..\x` 不是）。三个 wrapper 在安装和 `uninstall` 时都先拒绝不符合的值
+（退出码 2，下载、建目录、运行客户端之前），不会装到以后卸载不了的位置，也不会把这样的值交给
+旧客户端去卸载。`setup.cmd` 调用 PowerShell 读取该环境变量来判断，cmd 不展开它。
+
 Windows 上正在运行的 `saiai.exe` 不能覆盖自身。`saiai update` 因此启动独立
 helper，在原进程退出后自动替换、保留带时间戳的备份并按需刷新服务；用户不应运行
 `.saiai-update-*.exe` 临时文件。命令只报告 `staged`，下一次 `saiai --version` 才是
@@ -1078,7 +1085,8 @@ AITP 是公开内核（`tools/saiai-cli/kernel/`）自带的通用发行版：
   `ui`/`default`（以单独的 `-p proxy-cli` 带 `ui` 作对照），检查构建出的程序不含页面标记
   （以 workspace 测试构建出的 `aitp` 含标记作对照）、`saiai ui` 返回 `Unknown command`
   （交叉构建的 Windows ARM64 只查字节）；
-  `verify-release.py --artifact` 对六个产物同样检查页面标记。内核的测试仍用 `--workspace`
+  `verify-release.py --artifact` 对六个产物同样检查页面标记，并检查两个 Windows 产物的 PE
+  机器类型（x86_64 为 `0x8664`，aarch64 为 `0xAA64`）。内核的测试仍用 `--workspace`
   运行（含 `ui` 的测试）。
 - 0.1.7 → 0.2.1 中 SAIAI（profiles 关、无 `ui`）可见的变化：`uninstall` 拒绝相对或含 `..`
   的 `SAIAI_INSTALL_DIR`（什么都不删）；HOME/USERPROFILE 被改到别处时，只删落在该 HOME

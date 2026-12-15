@@ -2,10 +2,9 @@
 setlocal EnableExtensions DisableDelayedExpansion
 
 rem Install or reuse SAIAI, apply config, and start the Claude local proxy.
-if /I "%~1"=="uninstall" goto uninstall
-
-rem A variable named ERRORLEVEL would hide the real exit code of the client.
+rem A variable named ERRORLEVEL would hide the real exit code of a program.
 set "ERRORLEVEL="
+if /I "%~1"=="uninstall" goto uninstall
 
 rem Setup prints a short summary; SAIAI_SETUP_VERBOSE=1 shows every step and the
 rem full saiai init output. Warnings and errors always show. The arguments are
@@ -50,7 +49,10 @@ if not "%SAIAI_DOWNLOAD_BASE%"=="" (
 )
 if "%DOWNLOAD_BASE:~-1%"=="/" set "DOWNLOAD_BASE=%DOWNLOAD_BASE:~0,-1%"
 
-if not "%SAIAI_INSTALL_DIR%"=="" (
+call :install_dir_state
+if "%INSTALL_DIR_STATE%"=="invalid" exit /b 2
+if "%INSTALL_DIR_STATE%"=="unchecked" goto failed_early
+if "%INSTALL_DIR_STATE%"=="valid" (
   set "INSTALL_DIR=%SAIAI_INSTALL_DIR%"
 ) else if not "%LOCALAPPDATA%"=="" (
   set "INSTALL_DIR=%LOCALAPPDATA%\SAIAI\bin"
@@ -217,8 +219,11 @@ exit /b 2
 
 rem The installed client is the only uninstall executor.
 :uninstall
+call :install_dir_state
+if "%INSTALL_DIR_STATE%"=="invalid" exit /b 2
+if "%INSTALL_DIR_STATE%"=="unchecked" exit /b 1
 set "UNINSTALL_EXE="
-if not "%SAIAI_INSTALL_DIR%"=="" (
+if "%INSTALL_DIR_STATE%"=="valid" (
   set "UNINSTALL_EXE=%SAIAI_INSTALL_DIR%\saiai.exe"
 ) else if not "%LOCALAPPDATA%"=="" (
   set "UNINSTALL_EXE=%LOCALAPPDATA%\SAIAI\bin\saiai.exe"
@@ -234,6 +239,26 @@ exit /b %ERRORLEVEL%
 echo SAIAI is not installed in the default location. Uninstall from PowerShell instead: 1>&2
 echo   irm https://api.saiai.top/saiai-cli/setup.ps1 ^| iex; Invoke-Saiai uninstall 1>&2
 exit /b 1
+
+rem SAIAI_INSTALL_DIR as `saiai uninstall` reads it (kernel src/lib.rs
+rem env_dir_override, src/uninstall.rs explicit_install_dir_ok; the same rule
+rem as Get-SaiaiInstallDirectoryState in setup.ps1). Sets INSTALL_DIR_STATE:
+rem unset (missing, empty or only whitespace: the default directory), valid
+rem (absolute without a `..` component, as Rust reads a Windows path), invalid
+rem (the reason is shown; the uninstall would refuse it) or unchecked. The value
+rem is read by PowerShell from the environment, never expanded by cmd.
+:install_dir_state
+set "INSTALL_DIR_STATE=unset"
+if not defined SAIAI_INSTALL_DIR exit /b 0
+powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ^
+  "$v=[string]$env:SAIAI_INSTALL_DIR; if ([string]::IsNullOrWhiteSpace($v)) { exit 3 }; $o=[StringComparison]::Ordinal; $e={ param([int]$s, [bool]$x) for ($i=$s; $i -lt $v.Length; $i++) { if ($v[$i] -ceq [char]'\' -or (-not $x -and $v[$i] -ceq [char]'/')) { return $i } }; return $v.Length }; $q={ param([int]$i) $i -lt $v.Length -and ($v[$i] -ceq [char]'\' -or $v[$i] -ceq [char]'/') }; $d={ param([int]$i) if ($i+1 -ge $v.Length -or $v[$i+1] -cne [char]':') { return $false }; $c=[int]$v[$i]; return ($c -ge 65 -and $c -le 90) -or ($c -ge 97 -and $c -le 122) }; $h=$v.Substring(0, [Math]::Min(8, $v.Length)).Replace('/', '\'); $w=$false; $n=-1; if ($h.StartsWith('\\', $o)) { if ($h.StartsWith('\\?\', $o) -and $v.Substring(0, 4).IndexOf([char]'/') -lt 0) { $w=$true; if ($h.StartsWith('\\?\UNC\', $o)) { $a=& $e 8 $true; $n=$a; if ($a -lt $v.Length) { $b=& $e ($a+1) $true; if ($b -gt $a+1) { $n=$b } } } elseif ((& $d 4) -and ($v.Length -eq 6 -or (& $q 6))) { $n=6 } else { $n=& $e 4 $true } } elseif ($h.StartsWith('\\.\', $o)) { $n=& $e 4 $false } else { $a=& $e 2 $false; if ($a -gt 2 -and $a -lt $v.Length) { $b=& $e ($a+1) $false; if ($b -gt $a+1) { $n=$b } } } } elseif ((& $d 0) -and (& $q 2)) { $n=2 }; if ($n -ge 0) { $r=$v.Substring($n); if (& $q $n) { $r=$r.Substring(1) }; [char[]]$p=if ($w) { '\' } else { '\/' }; if (-not ($r.Split($p) -ceq '..')) { exit 0 } }; [Console]::Error.WriteLine('SAIAI_INSTALL_DIR must be an absolute path without `..` components, got ' + $v + '; nothing was changed.'); [Console]::Error.WriteLine('Set it to the full path of the directory (as `saiai uninstall` requires), or unset it to use the default directory.'); exit 2"
+set "INSTALL_DIR_CHECK=%ERRORLEVEL%"
+set "INSTALL_DIR_STATE=unchecked"
+if "%INSTALL_DIR_CHECK%"=="0" set "INSTALL_DIR_STATE=valid"
+if "%INSTALL_DIR_CHECK%"=="2" set "INSTALL_DIR_STATE=invalid"
+if "%INSTALL_DIR_CHECK%"=="3" set "INSTALL_DIR_STATE=unset"
+if "%INSTALL_DIR_STATE%"=="unchecked" echo Could not check SAIAI_INSTALL_DIR with PowerShell (exit %INSTALL_DIR_CHECK%); nothing was changed. 1>&2
+exit /b 0
 
 :failed
 del /F /Q "%STAGED_PATH%" >nul 2>nul

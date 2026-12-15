@@ -274,6 +274,78 @@ exit 0
     }
     Assert-Saiai ($cmdFirst.ExitCode -eq 0 -and $cmdFirst.Output.Contains("Installing SAIAI ") -and $cmdFirst.Output.Contains("Done:")) "CMD wrapper first install failed: $($cmdFirst.Output)"
     Assert-Saiai ((Get-Sha256 (Join-Path $cmdInstall "saiai.exe")) -ceq (Get-Sha256 $binary)) "CMD wrapper first install changed the binary"
+
+    # SAIAI_INSTALL_DIR: the wrappers refuse exactly the values `saiai
+    # uninstall` refuses (kernel src/uninstall.rs explicit_install_dir_ok:
+    # absolute and without a `..` component, as Rust reads a Windows path;
+    # only whitespace is unset). Each value is checked against this client's
+    # own uninstall dry run (nothing changes), setup.ps1 in Windows
+    # PowerShell 5.1 and in this host, and setup.cmd.
+    $installDirCases = @(
+        @('C:\TEST_ONLY_SAIAI\bin', 'valid'), @('C:/TEST_ONLY_SAIAI/bin', 'valid'), @('c:\TEST_ONLY_SAIAI\bin', 'valid'),
+        @('C:\', 'valid'), @('C:\TEST_ONLY_SAIAI\.\bin', 'valid'), @('C:\TEST_ONLY_SAIAI\..bin', 'valid'),
+        @('C:\TEST_ONLY_SAIAI\bin..', 'valid'), @('C:\TEST_ONLY_SAIAI\...\bin', 'valid'), @('C:\TEST_ONLY_SAIAI\bin ', 'valid'),
+        @('C:\TEST_ONLY_SAIAI\a&b (x) %PATH%\bin', 'valid'),
+        @('\\localhost\TEST_ONLY_SHARE\bin', 'valid'), @('//localhost/TEST_ONLY_SHARE/bin', 'valid'), @('\\localhost\TEST_ONLY_SHARE', 'valid'),
+        @('\\?\C:\TEST_ONLY_SAIAI\bin', 'valid'), @('\\?\C:\TEST_ONLY_SAIAI/..\bin', 'valid'),
+        @('\\?\UNC\localhost\TEST_ONLY_SHARE\bin', 'valid'), @('\\?\UNC\localhost\..\bin', 'valid'), @('\\localhost\..\bin', 'valid'),
+        @('\\.\TEST_ONLY_DEVICE\bin', 'valid'), @('\\?/C:\TEST_ONLY_SAIAI', 'valid'),
+        @('TEST_ONLY_SAIAI\bin', 'invalid'), @('.\bin', 'invalid'), @('..\bin', 'invalid'), @('.', 'invalid'), @('..', 'invalid'),
+        @('C:TEST_ONLY_SAIAI\bin', 'invalid'), @('C:', 'invalid'), @('\TEST_ONLY_SAIAI\bin', 'invalid'), @('/TEST_ONLY_SAIAI/bin', 'invalid'),
+        @('C:\TEST_ONLY_SAIAI\..\bin', 'invalid'), @('C:/TEST_ONLY_SAIAI/../bin', 'invalid'), @('C:\TEST_ONLY_SAIAI\..', 'invalid'),
+        @('C:\..', 'invalid'), @('C:\TEST_ONLY_SAIAI/..\bin', 'invalid'), @('\\localhost\TEST_ONLY_SHARE\a\..\bin', 'invalid'),
+        @('\\localhost', 'invalid'), @('\\localhost\', 'invalid'), @('\\', 'invalid'), @('\\?\C:\TEST_ONLY_SAIAI\..\bin', 'invalid'),
+        @('\\?\C:/..', 'invalid'), @('//?/C:/TEST_ONLY_SAIAI/../bin', 'invalid'), @('\\.\TEST_ONLY_DEVICE\..\bin', 'invalid'),
+        @(' C:\TEST_ONLY_SAIAI\bin', 'invalid'), @('~\bin', 'invalid'), @('%LOCALAPPDATA%\bin', 'invalid'), @('..\a&b (x)\bin', 'invalid'),
+        @(' ', 'unset'), @("`t ", 'unset')
+    )
+    $refusal = "SAIAI_INSTALL_DIR must be an absolute path without"
+    $casesPath = Join-Path $temporary "install-dir-cases.json"
+    [IO.File]::WriteAllText($casesPath, (ConvertTo-Json -InputObject @($installDirCases | ForEach-Object { $_[0] }) -Compress), [Text.Encoding]::UTF8)
+    $legacyStatesScript = Join-Path $temporary "install-dir-states.ps1"
+    [IO.File]::WriteAllText($legacyStatesScript, ". '$legacySetup'`r`n`$values = Get-Content -LiteralPath '$($casesPath.Replace("'", "''"))' -Raw -Encoding UTF8 | ConvertFrom-Json`r`nforeach (`$value in `$values) { Get-SaiaiInstallDirectoryState -Value `$value }`r`n")
+    $legacyStates = Invoke-SaiaiProcess -Path $legacyPowerShell -Arguments @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $legacyStatesScript) -TimeoutMilliseconds 60000
+    Assert-Saiai ($legacyStates.ExitCode -eq 0) "Windows PowerShell 5.1 could not read the install directory states: $($legacyStates.Output)"
+    $legacyStateLines = @($legacyStates.Output -split "`r?`n" | Where-Object { $_ -ne "" })
+    Assert-Saiai ($legacyStateLines.Count -eq $installDirCases.Count) "Windows PowerShell 5.1 install directory states differ in number: $($legacyStates.Output)"
+    $uninstallBinary = Join-Path $temporary "saiai-install-dir-check.exe"
+    Copy-Item -LiteralPath $binary -Destination $uninstallBinary
+    for ($index = 0; $index -lt $installDirCases.Count; $index++) {
+        $value = $installDirCases[$index][0]
+        $expected = $installDirCases[$index][1]
+        $shown = "[" + $value + "]"
+        Assert-Saiai ((Get-SaiaiInstallDirectoryState -Value $value) -ceq $expected) "setup.ps1 reads SAIAI_INSTALL_DIR=$shown as $(Get-SaiaiInstallDirectoryState -Value $value), expected $expected"
+        Assert-Saiai ($legacyStateLines[$index] -ceq $expected) "setup.ps1 in Windows PowerShell 5.1 reads SAIAI_INSTALL_DIR=$shown as $($legacyStateLines[$index]), expected $expected"
+        $env:SAIAI_INSTALL_DIR = $value
+        try {
+            $native = Invoke-SaiaiProcess -Path $uninstallBinary -Arguments @("uninstall", "--dry-run", "--yes") -TimeoutMilliseconds 60000
+            $cmdUninstall = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, "uninstall", "--dry-run") -TimeoutMilliseconds 60000
+        }
+        finally {
+            $env:SAIAI_INSTALL_DIR = $install
+        }
+        if ($expected -ceq "invalid") {
+            Assert-Saiai ($native.ExitCode -ne 0 -and $native.Output.Contains($refusal)) "saiai uninstall did not refuse SAIAI_INSTALL_DIR=$shown (exit $($native.ExitCode)): $($native.Output)"
+            Assert-Saiai ($cmdUninstall.ExitCode -eq 2 -and $cmdUninstall.Output.Contains("$refusal ``..`` components, got $value; nothing was changed.")) "setup.cmd did not refuse SAIAI_INSTALL_DIR=$shown (exit $($cmdUninstall.ExitCode)): $($cmdUninstall.Output)"
+        }
+        else {
+            Assert-Saiai (-not $native.Output.Contains($refusal)) "saiai uninstall refused SAIAI_INSTALL_DIR=$shown that the wrappers accept: $($native.Output)"
+            Assert-Saiai ($expected -cne "unset" -or $native.ExitCode -eq 0) "saiai uninstall dry run failed with SAIAI_INSTALL_DIR=$shown (exit $($native.ExitCode)): $($native.Output)"
+            # Nothing is installed there: setup.cmd gets past the check.
+            Assert-Saiai ($cmdUninstall.ExitCode -eq 1 -and $cmdUninstall.Output.Contains("SAIAI is not installed") -and -not $cmdUninstall.Output.Contains($refusal)) "setup.cmd refused SAIAI_INSTALL_DIR=$shown (exit $($cmdUninstall.ExitCode)): $($cmdUninstall.Output)"
+        }
+    }
+    # A refused value stops setup.cmd before anything is downloaded or created.
+    $refusedRelative = "TEST_ONLY_RELATIVE_INSTALL"
+    $env:SAIAI_INSTALL_DIR = $refusedRelative
+    try {
+        $cmdRefused = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, "https://output.example.test", "TEST_ONLY_WINDOWS_OUTPUT_KEY") -TimeoutMilliseconds 60000
+    }
+    finally {
+        $env:SAIAI_INSTALL_DIR = $install
+    }
+    Assert-Saiai ($cmdRefused.ExitCode -eq 2 -and $cmdRefused.Output.Contains($refusal) -and -not $cmdRefused.Output.Contains("Installing SAIAI")) "setup.cmd installed into a relative SAIAI_INSTALL_DIR: $($cmdRefused.Output)"
+    Assert-Saiai (-not (Test-Path -LiteralPath (Join-Path $PWD $refusedRelative))) "setup.cmd created the relative SAIAI_INSTALL_DIR"
 }
 finally {
     $installedForCleanup = Join-Path $install "saiai.exe"

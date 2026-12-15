@@ -53,6 +53,98 @@ function Get-SaiaiInstallPath {
     return [System.IO.Path]::GetFullPath((Join-Path $directory "saiai.exe"))
 }
 
+# How `saiai uninstall` reads SAIAI_INSTALL_DIR (kernel src/lib.rs
+# env_dir_override and src/uninstall.rs explicit_install_dir_ok): "unset"
+# (missing, empty or only whitespace: the default directory), "valid" or
+# "invalid". A valid value is absolute and has no `..` component, both as
+# Rust's std::path reads a Windows path: C:\x and C:/x, \\server\share\x,
+# \\?\... and \\.\... are absolute; C:x, \x, x, .\x and ..\x are not. The
+# uninstall refuses an invalid value and removes nothing, so setup must not
+# install there either. Pure string work, so it is the same on every host.
+function Get-SaiaiInstallDirectoryState {
+    param([AllowNull()][AllowEmptyString()][string]$Value)
+
+    if ([string]::IsNullOrWhiteSpace($Value)) { return "unset" }
+    $ordinal = [StringComparison]::Ordinal
+    # The end of the component starting at $Start: the next \ (or /, unless
+    # $Verbatim) or the end of the value.
+    $componentEnd = {
+        param([int]$Start, [bool]$Verbatim)
+        for ($index = $Start; $index -lt $Value.Length; $index++) {
+            $character = $Value[$index]
+            if ($character -ceq [char]'\' -or (-not $Verbatim -and $character -ceq [char]'/')) { return $index }
+        }
+        return $Value.Length
+    }
+    $isSeparator = { param([int]$Index) $Index -lt $Value.Length -and ($Value[$Index] -ceq [char]'\' -or $Value[$Index] -ceq [char]'/') }
+    $isDrive = {
+        param([int]$Index)
+        if ($Index + 1 -ge $Value.Length -or $Value[$Index + 1] -cne [char]':') { return $false }
+        $code = [int]$Value[$Index]
+        return ($code -ge 65 -and $code -le 90) -or ($code -ge 97 -and $code -le 122)
+    }
+    # std's parse_prefix reads its first 8 characters with / as \.
+    $head = $Value.Substring(0, [Math]::Min(8, $Value.Length)).Replace('/', '\')
+    $verbatim = $false
+    $prefixLength = -1
+    if ($head.StartsWith('\\', $ordinal)) {
+        if ($head.StartsWith('\\?\', $ordinal) -and $Value.Substring(0, 4).IndexOf([char]'/') -lt 0) {
+            # \\?\UNC\server\share, \\?\C:, \\?\anything: absolute; only \
+            # separates.
+            $verbatim = $true
+            if ($head.StartsWith('\\?\UNC\', $ordinal)) {
+                $serverEnd = & $componentEnd 8 $true
+                $prefixLength = $serverEnd
+                if ($serverEnd -lt $Value.Length) {
+                    $shareEnd = & $componentEnd ($serverEnd + 1) $true
+                    if ($shareEnd -gt $serverEnd + 1) { $prefixLength = $shareEnd }
+                }
+            }
+            elseif ((& $isDrive 4) -and ($Value.Length -eq 6 -or (& $isSeparator 6))) {
+                $prefixLength = 6
+            }
+            else {
+                $prefixLength = & $componentEnd 4 $true
+            }
+        }
+        elseif ($head.StartsWith('\\.\', $ordinal)) {
+            # \\.\device: absolute.
+            $prefixLength = & $componentEnd 4 $false
+        }
+        else {
+            # \\server\share: absolute when both are named.
+            $serverEnd = & $componentEnd 2 $false
+            if ($serverEnd -gt 2 -and $serverEnd -lt $Value.Length) {
+                $shareEnd = & $componentEnd ($serverEnd + 1) $false
+                if ($shareEnd -gt $serverEnd + 1) { $prefixLength = $shareEnd }
+            }
+        }
+    }
+    elseif ((& $isDrive 0) -and (& $isSeparator 2)) {
+        # C:\ or C:/ (C:x is relative to the drive's current directory).
+        $prefixLength = 2
+    }
+    if ($prefixLength -lt 0) { return "invalid" }
+    # After the prefix and its root separator, no component may be `..`.
+    $rest = $Value.Substring($prefixLength)
+    if (& $isSeparator $prefixLength) { $rest = $rest.Substring(1) }
+    [char[]]$separators = if ($verbatim) { '\' } else { '\/' }
+    foreach ($component in $rest.Split($separators)) {
+        if ($component -ceq "..") { return "invalid" }
+    }
+    return "valid"
+}
+
+# Writes why and returns $false when `saiai uninstall` would refuse
+# SAIAI_INSTALL_DIR (see Get-SaiaiInstallDirectoryState).
+function Test-SaiaiInstallDirectory {
+    $value = [Environment]::GetEnvironmentVariable("SAIAI_INSTALL_DIR", "Process")
+    if ((Get-SaiaiInstallDirectoryState -Value $value) -cne "invalid") { return $true }
+    [Console]::Error.WriteLine("SAIAI_INSTALL_DIR must be an absolute path without ``..`` components, got $value; nothing was changed.")
+    [Console]::Error.WriteLine("Set it to the full path of the directory (as ``saiai uninstall`` requires), or remove it to use the default directory.")
+    return $false
+}
+
 function Add-SaiaiPath {
     param([Parameter(Mandatory = $true)][string]$Directory)
 
@@ -337,6 +429,7 @@ function Invoke-SaiaiUninstall {
             return 2
         }
     }
+    if (-not (Test-SaiaiInstallDirectory)) { return 2 }
     $candidates = @()
     try { $candidates += Get-SaiaiInstallPath } catch {}
     $command = Get-Command saiai -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -436,6 +529,7 @@ function Invoke-Saiai {
         Write-Error $usage
         return Complete-SaiaiCommand 2
     }
+    if (-not (Test-SaiaiInstallDirectory)) { return Complete-SaiaiCommand 2 }
     $quiet = -not $verbose
     $product = if ($provided[0] -eq "init-codex") { "codex" } else { "claude" }
     $temporary = Join-Path ([System.IO.Path]::GetTempPath()) ("saiai-install-" + [guid]::NewGuid().ToString("N"))
