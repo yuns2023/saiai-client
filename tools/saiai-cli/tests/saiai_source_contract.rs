@@ -1318,20 +1318,13 @@ fn brand_environment_call_sites_are_pinned() {
         assert!(Kernel.contains(&sources, needle), "kernel: {needle}");
         if let Some((_, rest)) = needle.split_once("const ") {
             let name = &rest[..rest.find(':').unwrap()];
-            let definition = format!("const{name}:");
-            let definitions = sources
-                .kernel
-                .values()
-                .map(|text| {
-                    let compact = without_code_whitespace(text);
-                    compact
-                        .match_indices(&definition)
-                        .filter(|(index, _)| {
-                            !compact[..*index]
-                                .ends_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
-                        })
-                        .count()
-                })
+            // Raw kernel sources (test code included: stricter, and every
+            // file lexes as written).
+            let definitions = kernel_tree()
+                .0
+                .iter()
+                .filter(|file| file.extension().is_some_and(|extension| extension == "rs"))
+                .map(|file| const_definitions(&fs::read_to_string(file).unwrap(), name))
                 .sum::<usize>();
             assert_eq!(definitions, 1, "kernel definitions of {name}");
         }
@@ -1573,6 +1566,32 @@ fn relative_path(token: &proc_macro2::TokenTree) -> Option<String> {
 }
 
 /// An identifier's name without a raw `r#` prefix.
+/// `const <name>:` definitions in Rust source `text`, read from its tokens
+/// (any visibility, at any nesting; comments and string contents are not
+/// code). Source that does not lex counts as a definition, so the caller's
+/// "exactly one" check fails rather than passes.
+fn const_definitions(text: &str, name: &str) -> usize {
+    fn count(tokens: &[proc_macro2::TokenTree], name: &str) -> usize {
+        let mut found = 0;
+        for (index, token) in tokens.iter().enumerate() {
+            if is_ident(Some(token), "const")
+                && is_ident(tokens.get(index + 1), name)
+                && is_punct(tokens.get(index + 2), ':')
+            {
+                found += 1;
+            }
+            if let proc_macro2::TokenTree::Group(group) = token {
+                found += count(&group.stream().into_iter().collect::<Vec<_>>(), name);
+            }
+        }
+        found
+    }
+    match text.parse::<proc_macro2::TokenStream>() {
+        Ok(stream) => count(&stream.into_iter().collect::<Vec<_>>(), name),
+        Err(_) => 2,
+    }
+}
+
 fn ident_name(ident: &proc_macro2::Ident) -> String {
     let text = ident.to_string();
     text.strip_prefix("r#").unwrap_or(&text).to_string()
@@ -2752,4 +2771,22 @@ fn brand_value_constants_read_their_brand_field() {
             "{file}: {name} must read brand.{field}"
         );
     }
+}
+
+#[test]
+fn const_definition_counter_reads_tokens() {
+    let text = r##"
+        const NAME: u8 = 1;
+        pub const NAME: u8 = 2;
+        pub(crate) const NAME : u8 = 3;
+        mod inner { pub   const
+            NAME: u8 = 4; }
+        const MY_NAME: u8 = 5;
+        const NAME_X: u8 = 6;
+        // const NAME: u8 = 7;
+        const S: &str = "const NAME: u8 = 8;";
+    "##;
+    assert_eq!(const_definitions(text, "NAME"), 4);
+    assert_eq!(const_definitions(text, "MY_NAME"), 1);
+    assert_eq!(const_definitions("const NAME: u8 = \"", "NAME"), 2);
 }
