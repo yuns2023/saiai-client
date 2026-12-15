@@ -580,7 +580,7 @@ bootstrap、旧 setup/revoke 等路径，同时要求现有 local-proxy/OAuth、
 不启动时可设置 `SAIAI_SKIP_START=1`。一键 wrapper 只调用原生命令，避免额外的第二次
 服务重启。
 
-`init`/`init-codex --brief`（内核 AITP 0.1.7）只省略本次初始化及其触发的代理启动
+`init`/`init-codex --brief`（内核 AITP 0.1.7 起）只省略本次初始化及其触发的代理启动
 中的信息性输出（"configured …"、更新文件清单、"started or refreshed"、
 Status/Logs 提示等）；警告、错误、Codex daemon 升级提示与 Linux NSS 信任成功提示
 照常输出（帮助文本"只打印警告和错误"是简写），退出码不变。只有 `init`/`init-codex`
@@ -1057,6 +1057,24 @@ AITP 是公开内核（`tools/saiai-cli/kernel/`）自带的通用发行版：
 提示中改用 `release_page`。SAIAI 发布构建（`-p saiai --bin saiai`）不包含 AITP
 数据，`verify-release.py --artifact` 对构建产物逐个检查。
 
+**内核 0.2 的可选功能与 SAIAI**（子模块钉在 AITP v0.2.1）：
+
+- 多服务商与本机密钥（provider profiles）只在入口用 `run_with(…, Features::provider_profiles())`
+  打开时生效，且内核拒绝给带 Gateway 扩展的发行版打开。AITP 打开：Claude 服务商存在
+  `providers.json`，`init` 往 Claude 设置的 `CLAUDE_CODE_OAUTH_TOKEN` 写随机本机密钥
+  （`aitp-local-…`），代理只认这个密钥并换成所选服务商的 Key；另有 `provider`/`profile`/
+  `rotate-secret` 命令和模型映射。SAIAI 用 `proxy_cli::run`（不开），这些命令不存在
+  （`Unknown command`），`init` 仍把 SAIAI Key 写进 Claude 设置（与 0.1.x 相同）。
+- 本地管理页（`aitp ui`）是内核的 Cargo feature `ui`，默认开启。SAIAI 以
+  `default-features = false` 依赖内核，程序里没有 `ui` 命令，也不含页面字节。Cargo 会在同一次
+  构建中合并各包的 feature：带上内核包（`--workspace`）构建时 `ui` 会被重新打开，因此
+  workspace 的 `default-members` 只有 SAIAI 程序，所有发布与 CI 构建都用 `-p saiai`。
+  `check-no-management-page.py` 检查六个发布目标的 `cargo tree -p saiai` 中 `proxy-cli` 不带
+  `ui`/`default`（以单独的 `-p proxy-cli` 带 `ui` 作对照），检查构建出的程序不含页面标记
+  （以 workspace 测试构建出的 `aitp` 含标记作对照）、`saiai ui` 返回 `Unknown command`；
+  `verify-release.py --artifact` 对六个产物同样检查页面标记。内核的测试仍用 `--workspace`
+  运行（含 `ui` 的测试）。
+
 实施顺序：
 
 | 阶段 | 内容 |
@@ -1183,6 +1201,10 @@ AITP 是公开内核（`tools/saiai-cli/kernel/`）自带的通用发行版：
 - `init`（Claude）遇到 E1：最后一次运行的安装为准，照常备份后改写，并在标准输出
   说明接管自哪个程序、备份位置和切回方式（重新运行那个程序的安装）。后台服务的
   迁移写入和 `uninstall` 仍不改另一程序的设置。
+- 与 AITP 0.2 共存：AITP 的 Claude 设置里是它的本机密钥（不是 Key）。AITP `init` 接管
+  SAIAI 的设置、SAIAI `init` 接管 AITP 的设置，都按上一条处理；AITP 代理启动时把 Key
+  换成本机密钥的迁移写入在 E1 下拒绝，不改 SAIAI 的设置。AITP 的 `providers.json` 只在
+  AITP 自己的目录里，SAIAI 不读不写。
 
 **仅当品牌开启 `refuse_foreign_profiles` 时生效**（AITP 开，SAIAI 关）：
 

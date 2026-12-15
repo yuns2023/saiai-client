@@ -1126,7 +1126,7 @@ dependencies = [
 
 [[package]]
 name = "proxy-cli"
-version = "0.1.7"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "base64",
@@ -1149,6 +1149,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "socket2",
+ "subtle",
  "tempfile",
  "tokio",
  "tokio-rustls",

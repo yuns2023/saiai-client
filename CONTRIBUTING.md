@@ -29,6 +29,11 @@ cargo test --manifest-path $M -p saiai --features contract --lib \
   --test contract_entry --test saiai_render_contract --test kernel_consumer
 ```
 
+SAIAI 程序不带内核的本地管理页（内核 feature `ui`，默认开启）。Cargo 会在同一次构建中
+合并各包的 feature，带上内核包（`--workspace`）构建出的 `saiai` 会带上它：要运行或发布的
+程序一律用 `cargo build --manifest-path $M -p saiai --bin saiai`（不带参数的 `cargo build`
+只构建 SAIAI 程序，同样不带 `ui`）。
+
 `tools/saiai-cli/kernel/` 是与发行版无关的内核，即公开仓库
 [AITP](https://github.com/2742zdz/AITP) 的 git 子模块。克隆或新建 worktree 后先取内核：
 
