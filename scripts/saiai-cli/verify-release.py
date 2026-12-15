@@ -1335,6 +1335,11 @@ def verify_ci_workflow() -> None:
             "python3 scripts/saiai-cli/check-no-management-page.py binary --expect-page tools/saiai-cli/target/debug/aitp",
             "the management page marker control",
         )
+        check(
+            "client-linux",
+            "cargo test --locked --manifest-path tools/saiai-cli/Cargo.toml -p saiai",
+            "the SAIAI tests on the program without the management page",
+        )
         check("client-linux", KERNEL_SUBMODULE_CHECK, "the kernel submodule check (pinned commit on AITP main)")
         # This distribution's native checks; the kernel's own native tests
         # run in AITP's CI.

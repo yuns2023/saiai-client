@@ -1069,8 +1069,11 @@ AITP 是公开内核（`tools/saiai-cli/kernel/`）自带的通用发行版：
 - 本地管理页（`aitp ui`）是内核的 Cargo feature `ui`，默认开启。SAIAI 以
   `default-features = false` 依赖内核，程序里没有 `ui` 命令，也不含页面字节。Cargo 会在同一次
   构建中合并各包的 feature：带上内核包（`--workspace`）构建时 `ui` 会被重新打开，因此
-  workspace 的 `default-members` 只有 SAIAI 程序，所有发布产物和用于程序级验证的
-  `saiai` 都单独用 `-p saiai` 构建（`--workspace` 测试构建出的 debug `saiai` 带 `ui`，不使用）。
+  workspace 的 `default-members` 只有 SAIAI 程序，所有发布产物和交给验证脚本的 `saiai`
+  都单独用 `-p saiai` 构建。注意 `--workspace` 测试里的 SAIAI 集成测试
+  （`saiai_brand_contract.rs` 经 `CARGO_BIN_EXE_saiai`）运行的是带 `ui` 的 debug `saiai`；
+  不带 `ui` 的程序由 `-p saiai` 测试覆盖：日常 CI 的 Linux（`client-linux`）、Windows、macOS
+  任务各跑一次 `cargo test -p saiai`。
   `check-no-management-page.py` 检查六个发布目标的 `cargo tree -p saiai` 中 `proxy-cli` 不带
   `ui`/`default`（以单独的 `-p proxy-cli` 带 `ui` 作对照），检查构建出的程序不含页面标记
   （以 workspace 测试构建出的 `aitp` 含标记作对照）、`saiai ui` 返回 `Unknown command`
