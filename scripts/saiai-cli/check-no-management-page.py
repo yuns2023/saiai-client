@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -61,6 +62,7 @@ def require(condition: bool, message: str) -> None:
 def page_markers() -> list[bytes]:
     """The markers, each present in its page file and in no kernel source
     outside the page module."""
+    require(len(PAGE_MARKERS) >= 2, "the page markers are missing")
     for marker, source in PAGE_MARKERS:
         path = KERNEL / source
         require(path.is_file(), f"page source is missing: {path}")
@@ -74,17 +76,29 @@ def page_markers() -> list[bytes]:
     return [marker for marker, _ in PAGE_MARKERS]
 
 
+# One field separator Cargo never puts in a package id or a feature name: a
+# path with `)` or spaces cannot shift the feature list.
+TREE_FORMAT = "{p}\t{f}"
+FEATURE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_+.-]*")
+
+
 def proxy_cli_features(lines: list[str]) -> list[set[str]]:
     """The feature sets of every `proxy-cli` line of `cargo tree --prefix
-    none -f '{p} {f}'` output: `proxy-cli v0.2.1 (/path) a,b`."""
+    none -f '{p}\\t{f}'` output: `proxy-cli v0.2.1 (/path)<TAB>a,b`, a
+    repeated node ending in ` (*)`."""
     found = []
     for line in lines:
         if not line.startswith("proxy-cli v"):
             continue
-        rest = line.split(")", 1)
-        require(len(rest) == 2, f"unexpected cargo tree line: {line!r}")
-        features = rest[1].replace("(*)", "").strip()
-        found.append({feature for feature in features.split(",") if feature})
+        fields = line.split("\t")
+        require(len(fields) == 2, f"unexpected cargo tree line: {line!r}")
+        features = fields[1].removesuffix(" (*)").removesuffix("(*)").strip()
+        names = [feature for feature in features.split(",")] if features else []
+        require(
+            all(FEATURE_NAME.fullmatch(name) for name in names),
+            f"unexpected feature list in cargo tree line: {line!r}",
+        )
+        found.append(set(names))
     return found
 
 
@@ -92,7 +106,7 @@ def cargo_tree(package: str, target: str) -> list[str]:
     command = [
         "cargo", "tree", "--locked", "--manifest-path", str(MANIFEST),
         "-p", package, "-e", "normal,build", "--target", target,
-        "--prefix", "none", "-f", "{p} {f}",
+        "--prefix", "none", "-f", TREE_FORMAT,
     ]
     result = subprocess.run(command, capture_output=True, text=True)
     require(result.returncode == 0, f"{' '.join(command)} failed:\n{result.stderr}")

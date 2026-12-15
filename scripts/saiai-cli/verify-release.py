@@ -1729,6 +1729,11 @@ def verify_workflows_and_docs() -> None:
         KERNEL_SUBMODULE_CHECK,
     ):
         require(required in pre_push, f"the pre-push hook does not run {required!r}")
+    # Only the program is a default member: the kernel's tests need --workspace.
+    require(
+        'cargo test --locked --manifest-path "$repo_root/tools/saiai-cli/Cargo.toml" --workspace' in pre_push,
+        "the pre-push hook does not run the whole workspace's tests",
+    )
     # AITP's release build script is AITP's: its own CI builds and checks
     # its releases, and this repository only pins the kernel.
     linux_service = text("scripts/saiai-cli/test-linux-service.py")
