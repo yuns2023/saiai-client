@@ -35,9 +35,10 @@
 #   4. `cargo test --locked --no-fail-fast --workspace`, without and with
 #      the `contract` feature. The build and every test target must pass,
 #      except `-p saiai --test saiai_source_contract` (that exact target, by
-#      Cargo's final failure summary; see classify): it pins which kernel file holds which
-#      code and text, so a kernel refactor or new user-facing text fails it
-#      by design. Its failures go to the pin report, with a regenerated
+#      Cargo's final failure summary; see classify): it pins named kernel
+#      functions, contract literals and the user-facing text (not which file
+#      holds them), so renaming a pinned function or new user-facing text
+#      fails it by design. Its failures go to the pin report, with a regenerated
 #      brand_text_golden.txt, for `report`.
 #
 # The working tree is left modified (kernel content, Cargo.lock): run it in
@@ -205,8 +206,8 @@ cmd_report() {
     echo "the source-contract pins hold for this kernel"
     return 0
   fi
-  local intro="saiai_source_contract pins which kernel file holds which code and user-facing text. \
-A kernel refactor that moves code, or new user-facing text, changes them by design; nothing here is \
+  local intro="saiai_source_contract pins named kernel functions, contract literals and user-facing text. \
+Renaming a pinned function, or new user-facing text, changes them by design; nothing here is \
 a build or behavior failure (those fail the previous step). If the change is intended, update these \
 pins (the found/left values below are what this kernel has now) and the text golden together with \
 the gitlink bump."
