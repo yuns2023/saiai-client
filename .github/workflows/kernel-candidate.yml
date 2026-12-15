@@ -7,9 +7,10 @@ name: Kernel candidate
 # replaces check-kernel-submodule.py on the bump PR.
 #
 # The job fails on a build failure or a failed behavior test. The
-# source-contract pins (saiai_source_contract: which kernel file holds which
-# code and text, and the text golden) change by design on kernel refactors
-# and new user-facing text; their failures are reported by a separate step
+# source-contract pins (saiai_source_contract: named kernel functions and
+# contract literals, and the text golden) change by design when a pinned
+# function is renamed or user-facing text changes (moving code between
+# kernel files does not touch them); their failures are reported by a separate step
 # that never fails the job, with the regenerated golden as an artifact.
 # See scripts/saiai-cli/kernel-candidate.sh.
 
