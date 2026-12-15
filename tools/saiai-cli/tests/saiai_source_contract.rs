@@ -341,8 +341,9 @@ fn saiai_environment_variable_inventory_is_frozen() {
 /// Production sources by owner, as in [`cli_sources`]: the kernel's (below
 /// `kernel/src`) and the SAIAI program's. Kernel files that hold only tests
 /// are left out: `cli_sources` skips `*_tests.*`, and `read` drops every
-/// file declared by a `#[cfg(test)] mod name;` (and what those declare), so
-/// a name found in `kernel` is production code.
+/// file declared by a `#[cfg(test)] mod name;` (and what those declare),
+/// every `tests.rs` and everything below a `tests` directory, so a name
+/// found in `kernel` is production code.
 struct ProductionSources {
     kernel: BTreeMap<String, String>,
     program: BTreeMap<String, String>,
@@ -582,7 +583,15 @@ impl ProductionSources {
             }
             test_only.extend(more);
         }
-        kernel.retain(|file, _| !test_only.contains(file));
+        // Files a `#[cfg(test)] mod tests { mod x; }` reaches are not seen
+        // as declarations (inline modules are not modelled): a `tests.rs`
+        // or anything below a `tests` directory is test-only too.
+        kernel.retain(|file, _| {
+            let mut parts = file.rsplit('/');
+            let named_tests =
+                parts.next() == Some("tests.rs") || parts.any(|directory| directory == "tests");
+            !named_tests && !test_only.contains(file)
+        });
         let mut modules = BTreeMap::new();
         for file in kernel.keys() {
             let mut parts = file.rsplit('/');
@@ -728,7 +737,12 @@ fn cfg_variant_scope(text: &str, mask: &[bool], body: &str) -> Option<usize> {
         .rev()
         .find(|index| !mask[*index] && matches!(bytes[*index], b'{' | b'}' | b';'))
         .map_or(0, |index| index + 1);
-    if !without_code_whitespace(&text[boundary..start]).contains("#[cfg(") {
+    let attributes = text[boundary..start]
+        .char_indices()
+        .filter(|(index, ch)| !mask[boundary + index] && !ch.is_whitespace())
+        .map(|(_, ch)| ch)
+        .collect::<String>();
+    if !attributes.contains("#[cfg(") {
         return None;
     }
     let mut open = Vec::new();
@@ -913,6 +927,7 @@ mod active { #[cfg(unix)] fn twin() {} }
 mod legacy { #[cfg(unix)] fn twin() {} }
 #[doc = "#[cfg(unix)]"]
 fn documented() {}
+#[doc = "#[cfg(windows)]"]
 fn documented() {}
 fn caller() { helper(1); b::scoped(); }
 fn helper(_: u8) { let _ = env::var(BRAND.env.home); }
@@ -926,6 +941,7 @@ fn uses_message() { message(); }
             "fn new() {}\nfn scoped() { let _ = env::var(BRAND.env.install_dir); }\nfn layout() {}\n",
         ),
         ("m/mod.rs", "#[cfg(test)]\nmod tests;\npub(crate) mod plan;\n"),
+        ("b/tests/fixtures.rs", "fn fixture_only() {}\n"),
         ("m/plan.rs", "pub(crate) fn plan() {}\n"),
         ("m/tests.rs", "fn plan() {}\nfn in_tests() {}\n"),
         (
@@ -959,7 +975,7 @@ fn uses_message() { message(); }
     assert_eq!(found("plan"), Ok(("m/plan.rs", 1)));
     assert_eq!(found("claude_desktop::run"), Ok(("desktop/claude.rs", 1)));
     assert_eq!(found("variant"), Ok(("a.rs", 2)));
-    for missing in ["in_tests", "deep_in_tests", "claude::run"] {
+    for missing in ["in_tests", "deep_in_tests", "fixture_only", "claude::run"] {
         assert!(found(missing).is_err(), "{missing}");
     }
     for ambiguous in ["twin", "documented"] {
@@ -1302,10 +1318,20 @@ fn brand_environment_call_sites_are_pinned() {
         assert!(Kernel.contains(&sources, needle), "kernel: {needle}");
         if let Some((_, rest)) = needle.split_once("const ") {
             let name = &rest[..rest.find(':').unwrap()];
+            let definition = format!("const{name}:");
             let definitions = sources
-                .kernel_comparable
+                .kernel
                 .values()
-                .map(|text| text.matches(&format!("const {name}:")).count())
+                .map(|text| {
+                    let compact = without_code_whitespace(text);
+                    compact
+                        .match_indices(&definition)
+                        .filter(|(index, _)| {
+                            !compact[..*index]
+                                .ends_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
+                        })
+                        .count()
+                })
                 .sum::<usize>();
             assert_eq!(definitions, 1, "kernel definitions of {name}");
         }
@@ -1807,7 +1833,12 @@ fn kernel_reference_target(
                 .ok_or_else(|| format!("{path:?} leaves the kernel directory"))?;
         } else {
             here.push(segment.into());
-            if here.len() == 1 && matches!(*segment, "target" | ".git") {
+            // Case-insensitively: `TARGET` is `target` on Windows and macOS.
+            if here.len() == 1
+                && ["target", ".git"]
+                    .iter()
+                    .any(|skipped| segment.eq_ignore_ascii_case(skipped))
+            {
                 return Err(format!("{path:?} enters the skipped kernel/{segment}"));
             }
         }
@@ -2066,6 +2097,7 @@ const L: &str = include_str!("../target/out/kernel/Cargo.toml");
 const M: &str = include_str!("lib.rs/../assets/index.html");
 const N: &str = include_str!("missing/../assets/index.html");
 const O: &str = include_str!("../src/./lib.rs");
+const P: &str = include_str!("../TARGET/built.txt");
 "#,
         ),
     ] {
@@ -2107,6 +2139,7 @@ const O: &str = include_str!("../src/./lib.rs");
         "src/lib.rs: \"lib.rs/../assets/index.html\" does not resolve",
         "src/lib.rs: \"missing/../assets/index.html\" does not resolve",
         "src/lib.rs: include_str!(\"../src/./lib.rs\")",
+        "src/lib.rs: \"../TARGET/built.txt\" enters the skipped kernel/TARGET",
     ];
     if cfg!(unix) {
         expected.insert(0, "src/link.txt: symbolic link");
