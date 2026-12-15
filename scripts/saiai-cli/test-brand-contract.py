@@ -195,7 +195,7 @@ class InstallerContractTests(unittest.TestCase):
         for required in (
             f'DEFAULT_DOWNLOAD_BASE="{DOWNLOAD_BASE}"',
             'DOWNLOAD_BASE="${SAIAI_DOWNLOAD_BASE:-${DEFAULT_DOWNLOAD_BASE}}"',
-            '*[![:space:]]*) install_dir_override="${SAIAI_INSTALL_DIR}" ;;',
+            'if ! install_dir_blank "${SAIAI_INSTALL_DIR:-}"; then\n  install_dir_override="${SAIAI_INSTALL_DIR}"',
             'INSTALL_DIR="${install_dir_override:-${HOME:?HOME is required}/.local/bin}"',
             'config_path="${SAIAI_HOME:-${HOME:?HOME is required}/.saiai}/config.json"',
             'SAIAI_BINARY_UPDATED="${binary_updated}"',

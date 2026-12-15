@@ -33,16 +33,24 @@ DOWNLOAD_BASE="${SAIAI_DOWNLOAD_BASE:-${DEFAULT_DOWNLOAD_BASE}}"
 DOWNLOAD_BASE="${DOWNLOAD_BASE%/}"
 # SAIAI_INSTALL_DIR as `saiai uninstall` reads it (kernel src/lib.rs
 # env_dir_override, src/uninstall.rs explicit_install_dir_ok): empty or only
-# whitespace means unset (here [[:space:]] of the current locale; a value of
-# only other Unicode spaces is refused below, never installed to); any other
-# value must be an absolute path without a
+# whitespace means unset; any other value must be an absolute path without a
 # `..` component, or the uninstall refuses it and removes nothing. Setup and
 # uninstall refuse such a value too (check_install_dir), so nothing is ever
-# installed where `saiai uninstall` will not go.
+# installed where `saiai uninstall` will not go. Both tests run on bytes in
+# the C locale: only ASCII whitespace is blank, as a locale may take other
+# bytes for spaces that the kernel reads as a relative path. A value of only
+# non-ASCII spaces (unset for the kernel) is therefore refused, never
+# installed to.
+install_dir_blank() (
+  LC_ALL=C
+  case "$1" in
+    *[![:space:]]*) exit 1 ;;
+  esac
+)
 install_dir_override=""
-case "${SAIAI_INSTALL_DIR:-}" in
-  *[![:space:]]*) install_dir_override="${SAIAI_INSTALL_DIR}" ;;
-esac
+if ! install_dir_blank "${SAIAI_INSTALL_DIR:-}"; then
+  install_dir_override="${SAIAI_INSTALL_DIR}"
+fi
 INSTALL_DIR="${install_dir_override:-${HOME:?HOME is required}/.local/bin}"
 # 1 shows every wrapper step. Uninstall keeps all of its output; setup sets
 # this from --verbose below.
@@ -63,19 +71,23 @@ note() {
   fi
 }
 
-# Exit 2 unless SAIAI_INSTALL_DIR is unset or a directory `saiai uninstall`
-# accepts: absolute, with no `..` component (`/` is the only separator).
-check_install_dir() {
-  local problem=""
-  case "${install_dir_override}" in
-    '') return 0 ;;
+# Whether `saiai uninstall` accepts the directory $1: absolute, with no `..`
+# component (`/` is the only separator), read as bytes (C locale).
+install_dir_accepted() (
+  LC_ALL=C
+  case "$1" in
     /*) ;;
-    *) problem=1 ;;
+    *) exit 1 ;;
   esac
-  case "/${install_dir_override}/" in
-    */../*) problem=1 ;;
+  case "/$1/" in
+    */../*) exit 1 ;;
   esac
-  if [ -n "${problem}" ]; then
+)
+
+# Exit 2 unless SAIAI_INSTALL_DIR is unset or a directory `saiai uninstall`
+# accepts.
+check_install_dir() {
+  if [ -n "${install_dir_override}" ] && ! install_dir_accepted "${install_dir_override}"; then
     printf '%s\n' \
       "SAIAI_INSTALL_DIR must be an absolute path without \`..\` components, got ${install_dir_override}; nothing was changed." \
       "Set it to the full path of the directory (as \`saiai uninstall\` requires), or unset it to use the default ~/.local/bin." >&2

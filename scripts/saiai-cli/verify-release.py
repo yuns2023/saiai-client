@@ -1959,19 +1959,24 @@ PE_MACHINES = {
 }
 
 
-def pe_machine(data: bytes) -> int:
-    """IMAGE_FILE_HEADER.Machine of the PE image `data`: the DOS header's
+def pe_machine(path: Path) -> int:
+    """IMAGE_FILE_HEADER.Machine of the PE image at `path`: the DOS header's
     e_lfanew (offset 0x3C) points at "PE\\0\\0", followed by the file header
-    whose first field is Machine. Anything else is not a PE image."""
-    require(len(data) >= 0x40 and data[:2] == b"MZ", "is not a PE image (no DOS header)")
-    offset = int.from_bytes(data[0x3C:0x40], "little")
+    whose first field is Machine. Anything else is not a PE image. Reads only
+    the two headers."""
+    with path.open("rb") as handle:
+        dos = handle.read(0x40)
+        require(len(dos) == 0x40 and dos[:2] == b"MZ", "is not a PE image (no DOS header)")
+        offset = int.from_bytes(dos[0x3C:0x40], "little")
+        handle.seek(offset)
+        header = handle.read(24)
     # After the 64-byte DOS header, with the signature and the whole 20-byte
     # file header in the file.
     require(
-        0x40 <= offset and offset + 24 <= len(data) and data[offset : offset + 4] == b"PE\0\0",
+        0x40 <= offset and len(header) == 24 and header[:4] == b"PE\0\0",
         "is not a PE image (no PE header)",
     )
-    return int.from_bytes(data[offset + 4 : offset + 6], "little")
+    return int.from_bytes(header[4:6], "little")
 
 
 def verify_artifact_architectures(artifacts: list[Path]) -> None:
@@ -1986,7 +1991,7 @@ def verify_artifact_architectures(artifacts: list[Path]) -> None:
         require(artifact.is_file(), f"release artifact is missing: {artifact}")
         machine, name = expected
         try:
-            actual = pe_machine(artifact.read_bytes())
+            actual = pe_machine(artifact)
         except AssertionError as error:
             raise AssertionError(f"{artifact} {error}") from error
         require(actual == machine, f"{artifact} is a PE image for machine {actual:#06x}, not {name} ({machine:#06x})")

@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -365,10 +367,27 @@ class WindowsArchitectureTests(unittest.TestCase):
         self.check("saiai-linux-x86_64", b"\x7fELF")
         self.check("saiai-macos-aarch64", b"")
 
-    def test_runs_for_every_artifact_argument(self) -> None:
-        main = VERIFIER.text("scripts/saiai-cli/verify-release.py")
-        self.assertIn("    verify_artifact_architectures(arguments.artifact)\n", main)
+    def test_the_command_refuses_a_wrong_architecture(self) -> None:
+        """`verify-release.py --artifact` itself (main and its exit status):
+        an ARM64 image passes as the aarch64 asset and fails as the x86_64
+        one. (Each run is the whole release check, so only these two.)"""
         self.assertEqual(set(VERIFIER.PE_MACHINES), {asset for asset in VERIFIER.ASSETS if asset.endswith(".exe")})
+        arm64 = self.image(VERIFIER.PE_MACHINES["saiai-windows-aarch64.exe"][0])
+        for name, passes in (("saiai-windows-aarch64.exe", True), ("saiai-windows-x86_64.exe", False)):
+            with self.subTest(name=name):
+                artifact = Path(self.directory.name) / name
+                artifact.write_bytes(arm64)
+                result = subprocess.run(
+                    [sys.executable, str(SCRIPT_DIR / "verify-release.py"), "--artifact", str(artifact)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if passes:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn("is a PE image for machine 0xaa64, not IMAGE_FILE_MACHINE_AMD64 (0x8664)", result.stderr)
 
 
 class AitpArtifactTests(unittest.TestCase):
