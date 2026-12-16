@@ -1018,7 +1018,15 @@ fn inline_contract_literals_are_present() {
         // version prefix an update candidate must print.
         (
             Kernel,
-            "UpdateSource::GatewayChannel { channel_path } => {\n            let cfg = read_app_config()?;\n            let asset = current_platform_asset_name()?;\n            let (manifest_url, url) = gateway_update_urls(channel_path, &cfg.base_url, &asset);",
+            "UpdateSource::GatewayChannel { channel_path } => {\n            let cfg = match &root_config {\n                Some(path) => read_app_config_at_if_present(path)?\n                    .with_context(|| format!(\"{} is missing\", path.display()))?,\n                None => read_app_config()?,\n            };\n            let asset = current_platform_asset_name()?;\n            let (manifest_url, url) = gateway_update_urls(channel_path, &cfg.base_url, &asset);",
+        ),
+        // AITP 0.3: `root_config` is only `Some` for a root that switched to
+        // the single service; with one service per environment
+        // `update_service_state` is `None` and the config read is as before.
+        (Kernel, "let root_config = match &single {"),
+        (
+            Function("service_ops::update_service_state"),
+            "if !single() {\n        return Ok(None);\n    }",
         ),
         (Kernel, "\"{base}/{channel}/manifest.json\""),
         (Kernel, "\"{base}/{channel}/{asset}\""),
@@ -1211,10 +1219,15 @@ fn brand_environment_call_sites_are_pinned() {
         ("run_linux_desktop", &["env::var_os(BRAND.env.chatgpt_bin)"]),
         // Every service/helper child is pinned to the resolved home (passed
         // by reference, or by value to an extracted command helper).
+        // AITP 0.3: the Windows helper's home is `helper_home`, which is
+        // `app_config_dir()?` unless a single-service root is passed (only
+        // from `update_service_state`, `None` with one service per
+        // environment; the `finalize_update` wrapper passes `None`).
         (
-            "finalize_update",
-            &[".env(BRAND.env.home, app_config_dir()?)"],
+            "finalize_update_in",
+            &[".env(BRAND.env.home, &helper_home)"],
         ),
+        ("finalize_update_in", &["None => app_config_dir()?,"]),
         (
             "start_linux_background_proxy",
             &[
@@ -1230,7 +1243,12 @@ fn brand_environment_call_sites_are_pinned() {
             ],
         ),
         ("app_config_dir", &["env_dir_override(BRAND.env.home)"]),
-        ("layout", &["override_dir(BRAND.env.home)?"]),
+        // `layout` is also a function name in AITP 0.3's `service_migration`
+        // and `ui` modules.
+        (
+            "environment_scope::layout",
+            &["override_dir(BRAND.env.home)?"],
+        ),
         ("discover_layout", &["env_dir_override(BRAND.env.home)"]),
         (
             "discover_layout",
@@ -1274,13 +1292,20 @@ fn brand_environment_call_sites_are_pinned() {
             "after_initialization",
             &["std::env::var(crate::brand::BRAND.env.skip_start)"],
         ),
-        // Local proxy switches.
+        // Local proxy switches. AITP 0.3: `State::new` (one service per
+        // environment) is `State::build` without the single service's
+        // managed set.
+        ("State::new", &["Self::build(cfg, env, None)"]),
         (
-            "State::new",
+            "State::build",
             &["env::var(CHATGPT_CHAT_PASSTHROUGH_ENV.get())"],
         ),
-        ("State::new", &["env::var(DESKTOP_BROWSER_USE_ENV.get())"]),
-        ("State::new", &["env::var(BRAND.env.proxy_verbose)"]),
+        ("State::build", &["env::var(DESKTOP_BROWSER_USE_ENV.get())"]),
+        ("State::build", &["env::var(BRAND.env.proxy_verbose)"]),
+        (
+            "State::build",
+            &["None => (OpenAITrace::from_env()?, None),"],
+        ),
         (
             "OpenAITrace::from_env",
             &["env::var(BRAND.env.openai_trace)"],
@@ -1289,8 +1314,14 @@ fn brand_environment_call_sites_are_pinned() {
             "OpenAITrace::from_env",
             &["env::var(BRAND.env.openai_trace_path)"],
         ),
+        // AITP 0.3: `UpstreamProxy::new` is `new_with` (which reads the
+        // variable) without the single service's listener set.
         (
             "UpstreamProxy::new",
+            &["Self::new_with(setting, listen.into(), prewarm, None)"],
+        ),
+        (
+            "UpstreamProxy::new_with",
             &["std::env::var(UPSTREAM_PROXY_ENV.get())"],
         ),
         (
@@ -1674,9 +1705,17 @@ fn has_metavariable(stream: proc_macro2::TokenStream) -> bool {
 /// `include_str!` name, swap its argument), which no token scan can follow;
 /// a new macro is reviewed and registered here instead.
 const KERNEL_MACROS: &[(&str, &str)] = &[
+    // AITP 0.3: the `[env=<id>]` tag is set only by the single service's
+    // supervisor (`with_log_tag`); with one service per environment the
+    // `None` arm prints the 0.2.1 line.
     (
         "eprintln",
-        "{ ($($arg:tt)*) => { ::std::eprintln!(\"[{}] {}\", chrono::Utc::now().to_rfc3339(), format_args!($($arg)*)); }; }",
+        "{ ($($arg:tt)*) => { match crate::local_proxy::generation::log_tag() { Some(tag) => ::std::eprintln!(\"[{}] [env={tag}] {}\", chrono::Utc::now().to_rfc3339(), format_args!($($arg)*)), None => ::std::eprintln!(\"[{}] {}\", chrono::Utc::now().to_rfc3339(), format_args!($($arg)*)), } }; }",
+    ),
+    // AITP 0.3 (`lib.rs`): `eprintln!` unchanged unless the same tag is set.
+    (
+        "svc_log",
+        "{ ($($arg:tt)*) => { match $crate::local_proxy::generation::log_tag() { Some(tag) => ::std::eprintln!(\"[env={tag}] {}\", format_args!($($arg)*)), None => ::std::eprintln!($($arg)*), } }; }",
     ),
     // AITP #15: `println!` unless `init`/`init-codex --brief` is in effect.
     (
@@ -2412,8 +2451,13 @@ fn rendered_brand_text() -> Vec<(String, String)> {
                     let end = enclosing_call_end(&text, &literals, range.end);
                     call_arguments(&text, &literals, range.end, end)
                 });
+                // `crate::BRAND` (AITP 0.3, `service_migration`) is the same
+                // item as `BRAND` (`use brand::BRAND` at the crate root).
+                let qualified = binding.replacen("= BRAND.", "= crate::BRAND.", 1);
                 assert!(
-                    arguments.iter().any(|argument| argument == binding),
+                    arguments
+                        .iter()
+                        .any(|argument| argument == binding || *argument == qualified),
                     "{file}: {token} in {literal} is not bound by exactly `{binding}`"
                 );
                 restored = restored.replace(token, saiai);

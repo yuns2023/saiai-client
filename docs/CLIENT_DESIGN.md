@@ -1067,7 +1067,7 @@ AITP 是公开内核（`tools/saiai-cli/kernel/`）自带的通用发行版：
 提示中改用 `release_page`。SAIAI 发布构建（`-p saiai --bin saiai`）不包含 AITP
 数据，`verify-release.py --artifact` 对构建产物逐个检查。
 
-**内核 0.2 的可选功能与 SAIAI**（子模块钉在 AITP v0.2.1）：
+**内核 0.2 的可选功能与 SAIAI**（自 0.2.1 起；子模块现钉在 AITP 0.3.0 之后的 main 提交 a124bab = v0.3.0 + AITP #61，见下文"内核 0.3 与 SAIAI"）：
 
 - 多服务商与本机密钥（provider profiles）只在入口用 `run_with(…, Features::provider_profiles())`
   打开时生效，且内核拒绝给带 Gateway 扩展的发行版打开。AITP 打开：Claude 服务商存在
@@ -1097,6 +1097,32 @@ AITP 是公开内核（`tools/saiai-cli/kernel/`）自带的通用发行版：
   占位、受管主机明文请求）还会去掉客户端带的 `x-api-key`；OpenAI trace 按值脱敏，短值
   请求和超过 8 MiB 的正文只记长度与 SHA-256；Linux 自更新后服务改用替换后的安装路径
   启动（之前可能是 `(deleted)` 路径），程序文件不存在时给出新的错误提示。
+
+**内核 0.3 与 SAIAI**（子模块钉在 AITP a124bab = v0.3.0 + #61）：
+
+- 产品策略：内核 0.3 把散落的 provider profiles 判断收成一个产品策略（`product_policy.rs`）。
+  SAIAI（profiles 关）是 `ClaudeRouting::Preserve`、`Cli::Single`、`PrivateFiles::Compatible`、
+  `ServiceTopology::PerEnvironment`：仍是每个环境一个后台服务（systemd 单元 / LaunchAgent /
+  Windows 后台进程），服务名、启动与停止方式与 1.1.62 相同。
+- AITP 0.3 的"单一服务"（一个 supervisor 管所有环境、服务注册表、`aitp migrate`、
+  `__check-replaced`、`__service-refresh`、`__migrate-probe`、单一服务的卸载计划与
+  `[env=<id>]` 日志前缀）只在 `ServiceTopology::Single`（AITP）下可达；SAIAI 中这些命令
+  是 `Unknown command`（`__migrate-probe` 自 #61 起），日志行与 0.2.1 相同，Windows 自更新
+  替换助手脚本逐字节等于 0.2.1（#61）。`saiai_source_contract` 钉住了这些分支的入口条件
+  （`update_service_state` 在非单一服务时返回 `None`、`finalize_update_in` 的助手 home 为
+  `app_config_dir()`、`State::new` 不带受管集合）。
+- 0.2.1 → 0.3.0 中 SAIAI 可见的变化（2026-12-15 决定接受，不回退）：
+  - 凭证（AITP #44）：Claude Code 入口收到重复或混合的 `Authorization`/`x-api-key`、
+    非 Bearer 的 `Authorization`，或另一程序的本机密钥时，本地直接回 401，不转发。形如
+    本机密钥的值（`aitp-local-…`、`saiai-local-…`）永不作为 Key 转发：`init`/`init-codex`
+    拒绝写入；旧版本已保存的这种 Key 只让对应路由的请求被拒绝（提示修复方法），其他路由
+    照常，`doctor` 报告。
+  - 目录权限（AITP #45）：新建的状态目录只允许当前用户访问（Unix 0700；Windows 1709 及以后
+    为仅所有者、受保护且可继承的 DACL；更早的 Windows 与之前相同），已有目录不改。
+    `config.json` 属于另一个账户时，所有入口都拒绝，并用一行说明所有者、可能原因和修复方法。
+  - Windows 后台启动（AITP #60）：分离启动后台服务/worker 之前，本进程把自己的标准输入/
+    输出/错误句柄设为不可继承，长期运行的子进程只拿到显式给它的句柄（null 或服务日志），
+    不再持有调用方管道的写端；服务日志不变。
 
 实施顺序：
 
@@ -1228,6 +1254,11 @@ AITP 是公开内核（`tools/saiai-cli/kernel/`）自带的通用发行版：
   SAIAI 的设置、SAIAI `init` 接管 AITP 的设置，都按上一条处理；AITP 代理启动时把 Key
   换成本机密钥的迁移写入在 E1 下拒绝，不改 SAIAI 的设置。AITP 的 `providers.json` 只在
   AITP 自己的目录里，SAIAI 不读不写。
+- 与 AITP 0.3 共存：AITP 0.3 用一个后台服务（supervisor）服务它的所有环境，SAIAI 仍是每个
+  环境一个后台服务，两者的服务名、注册表和目录互不相同。两个程序的数据根目录必须分开
+  （`AITP_HOME` 与 `SAIAI_HOME` 指向同一目录不受支持；这一限制早已存在，不是 0.3 新增）。
+  `aitp migrate` 与 `aitp uninstall` 只识别 AITP 自己的服务名和文件，不会停止、迁移或删除
+  SAIAI 的服务。
 
 **仅当品牌开启 `refuse_foreign_profiles` 时生效**（AITP 开，SAIAI 关）：
 
