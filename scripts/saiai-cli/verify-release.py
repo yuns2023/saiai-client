@@ -251,14 +251,20 @@ def verify_claude_launcher(main: str) -> None:
         "pub(crate) fn run(args: &[String])",
         "let mut command = process_command()?",
         "read_app_config()",
-        # The local secret only with provider profiles on (AITP); SAIAI
-        # runs without them, so the child gets the configured Claude key.
-        "let local_secret = if crate::provider_profiles::enabled() {",
+        # The local secret only with provider profiles on (AITP; since 0.3
+        # the product policy's `ClaudeRouting::Store`); SAIAI runs without
+        # them (`Preserve`), so the child gets the configured Claude key.
+        "let local_secret = if crate::policy().claude_routing == crate::ClaudeRouting::Store {",
         "None => claude_token(&config)?,",
         "validate_listen(&config.listen)?",
         "read_runtime_ca(&config)",
         "ensure_local_proxy_running_with_start(&config.listen",
-        "apply_environment(&mut command, &config, token)",
+        # AITP 0.3: the single service re-reads the configuration after a
+        # start; with one service per environment `active_single` is `None`
+        # and its `else` arm hands the child the configuration and token
+        # read above (bound in one needle; counted once below).
+        "let (config, token) = if crate::service_ops::active_single()?.is_some() {",
+        "} else {\n        (&config, token)\n    };\n    apply_environment(&mut command, config, token);",
         "command.args(args)",
         "command.exec()",
         "command.status()",
@@ -278,6 +284,17 @@ def verify_claude_launcher(main: str) -> None:
         require(
             re.sub(r"\s+", "", required) in compact,
             f"optional Claude launcher contract is missing {required!r}",
+        )
+    # The child's configuration is bound once: one `(config, token)` choice,
+    # one `apply_environment` for the child `command`.
+    for once in (
+        "let(config,token)=",
+        "apply_environment(&mutcommand,",
+        "active_single()",
+    ):
+        require(
+            compact.count(once) == 1,
+            f"optional Claude launcher must contain {once!r} exactly once",
         )
     for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
         require(f'.env("{name}",&proxy)' in compact, f"Claude child proxy is missing {name}")
@@ -1807,13 +1824,17 @@ def is_possible_credential(match: str) -> bool:
 
 # Synthetic values in the kernel (the public AITP repository, not editable
 # here) that the pattern matches: AITP 0.2's field-acceptance scripts and a
-# management page test vector. Exact (file, match) pairs only (split so
-# this file does not match itself).
+# management page test vector; AITP 0.3's unit/integration test values
+# (`#[cfg(test)]` modules and `tests/`). Exact (file, match) pairs only
+# (split so this file does not match itself).
 KERNEL_SYNTHETIC_CREDENTIALS = {
     ("tools/saiai-cli/kernel/scripts/field/ui_webdriver.py", "sk" "-typed-before-disconnect-1"),
     ("tools/saiai-cli/kernel/scripts/field/official_switch.py", "sk" "-ant-oat01-field-"),
     ("tools/saiai-cli/kernel/scripts/field/official_switch.py", "sk" "-ant-oat01-field-wrong-"),
     ("tools/saiai-cli/kernel/src/ui/crypto.rs", "sk" "-webcrypto-vector-0001"),
+    ("tools/saiai-cli/kernel/tests/aitp_ui_single.rs", "sk" "-refused-provider"),
+    ("tools/saiai-cli/kernel/src/local_secret.rs", "sk" "-ant-api03-MOCK_ONLY"),
+    ("tools/saiai-cli/kernel/src/ui/single.rs", "sk" "-secret-value-123"),
 }
 
 
