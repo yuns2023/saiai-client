@@ -1107,8 +1107,9 @@ AITP 是公开内核（`tools/saiai-cli/kernel/`）自带的通用发行版：
 - AITP 0.3 的"单一服务"（一个 supervisor 管所有环境、服务注册表、`aitp migrate`、
   `__check-replaced`、`__service-refresh`、`__migrate-probe`、单一服务的卸载计划与
   `[env=<id>]` 日志前缀）只在 `ServiceTopology::Single`（AITP）下可达；SAIAI 中这些命令
-  是 `Unknown command`（`__migrate-probe` 自 #61 起），日志行与 0.2.1 相同，Windows 自更新
-  替换助手脚本逐字节等于 0.2.1（#61）。`saiai_source_contract` 钉住了这些分支的入口条件
+  是 `Unknown command`（`__migrate-probe` 自 #61 起）；已有日志行的格式和前缀不变（不出现
+  `[env=<id>]`；#44 另加了新的拒绝诊断，见下），Windows 自更新替换助手脚本逐字节等于
+  0.2.1（#61）。`saiai_source_contract` 钉住了这些分支的入口条件
   （`update_service_state` 在非单一服务时返回 `None`、`finalize_update_in` 的助手 home 为
   `app_config_dir()`、`State::new` 不带受管集合）。
 - 0.2.1 → 0.3.0 中 SAIAI 可见的变化（2026-12-15 决定接受，不回退）：
@@ -1117,12 +1118,21 @@ AITP 是公开内核（`tools/saiai-cli/kernel/`）自带的通用发行版：
     本机密钥的值（`aitp-local-…`、`saiai-local-…`）永不作为 Key 转发：`init`/`init-codex`
     拒绝写入；旧版本已保存的这种 Key 只让对应路由的请求被拒绝（提示修复方法），其他路由
     照常，`doctor` 报告。
-  - 目录权限（AITP #45）：新建的状态目录只允许当前用户访问（Unix 0700；Windows 1709 及以后
-    为仅所有者、受保护且可继承的 DACL；更早的 Windows 与之前相同），已有目录不改。
-    `config.json` 属于另一个账户时，所有入口都拒绝，并用一行说明所有者、可能原因和修复方法。
-  - Windows 后台启动（AITP #60）：分离启动后台服务/worker 之前，本进程把自己的标准输入/
-    输出/错误句柄设为不可继承，长期运行的子进程只拿到显式给它的句柄（null 或服务日志），
-    不再持有调用方管道的写端；服务日志不变。
+  - 目录权限（AITP #45）：经 `create_state_dir` 新建的目录（程序根目录、`environments/`、
+    各环境目录、Claude 配置目录及其缺失的上级，`init` 等写状态时创建）只允许当前用户访问：
+    Unix 0700；Windows 1709 及以后尽力而为，先用仅所有者、受保护且可继承的 DACL 创建并回读
+    确认，做不到（无文件权限的盘、`CreateDirectoryW` 拒绝的路径等）时其余部分按原来的
+    `create_dir_all` 创建；更早的 Windows 与之前相同。已有目录一律不收紧。服务锁目录
+    （Linux `acquire_linux_service_lock_at`、Windows `lock_windows_service_at`）、后台服务
+    启动时的 home（`start_linux_background_proxy`/`start_windows_background_proxy`）和
+    Windows 日志跟随目录（`register_windows_log_follower`）仍用普通 `create_dir_all`（既有行为）。
+  - `config.json` 属于另一个账户（AITP #45）：SAIAI 是 `PrivateFiles::Compatible`，能打开的
+    外账户 `config.json` 照常读取，不会因此被拒绝；只有打开时被拒（PermissionDenied）且能确认
+    是另一个所有者时，在错误里加一行说明所有者、可能原因和修复方法（`app_config.rs`
+    `read_config_text`；`init` 备份 `config.json` 被拒时同样处理）。
+  - Windows 后台启动（AITP #60）：尽力而为——分离启动后台服务/worker 之前，清除本进程三个
+    标准句柄的继承标志（`windows_background.rs` `keep_std_handles_from_children`）；worker
+    的标准输入/输出/错误显式为 null 或服务日志。调用方传入的其他可继承句柄无法排除。
 
 实施顺序：
 

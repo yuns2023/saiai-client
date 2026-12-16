@@ -1022,8 +1022,9 @@ fn inline_contract_literals_are_present() {
         ),
         // AITP 0.3: `root_config` is only `Some` for a root that switched to
         // the single service; with one service per environment
-        // `update_service_state` is `None` and the config read is as before.
-        (Kernel, "let root_config = match &single {"),
+        // `update_service_state` is `None` and the config read is as before
+        // (the binding inside `run_update`:
+        // `update_paths_take_no_single_root_with_one_service_per_environment`).
         (
             Function("service_ops::update_service_state"),
             "if !single() {\n        return Ok(None);\n    }",
@@ -1202,6 +1203,75 @@ fn brand_environment_fields_are_used_by_the_kernel() {
 /// extract-function refactor, in a function it calls directly (see
 /// `function_contains`). So code may move between files and into helpers;
 /// the brand field each call site reads is still pinned.
+/// AITP 0.3's `update` (and its Windows helper) take a single-service root
+/// only from `service_ops::update_service_state()`, which is `None` with
+/// one service per environment (pinned in
+/// `inline_contract_literals_are_present`). Each binding is checked in the
+/// function's own body (not in a callee): `single` is assigned once, from
+/// that call; `root_config` is `None` without it (the Gateway channel then
+/// reads `read_app_config()` as before); the root handed to
+/// `finalize_update_in` is that same `single`; there, no root selects
+/// `WindowsRefresh::Restart` (the 0.2.1 helper bytes) and this
+/// environment's directory as the helper's home.
+#[test]
+fn update_paths_take_no_single_root_with_one_service_per_environment() {
+    let sources = ProductionSources::read();
+    let body_with = |function: &str, needles: &[&str], once: &[&str], never: &[&str]| {
+        let (file, bodies) = sources
+            .unique_kernel_function(function)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let found = bodies.iter().any(|body| {
+            let body = comparable(file, body);
+            needles
+                .iter()
+                .all(|needle| body.contains(&comparable(file, needle)))
+                && once
+                    .iter()
+                    .all(|needle| body.matches(&comparable(file, needle)).count() == 1)
+                && never
+                    .iter()
+                    .all(|needle| !body.contains(&comparable(file, needle)))
+        });
+        assert!(
+            found,
+            "fn {function}: no body contains all of {needles:?}, {once:?} exactly once and none of {never:?}"
+        );
+    };
+    body_with(
+        "run_update",
+        &[
+            "let single = service_ops::update_service_state()?;",
+            "let root_config = match &single {",
+            "Some(root.join(CONFIG_FILENAME.get()))\n        }\n        None => None,\n    };\n    let (origin, asset) = match &BRAND.update.source {",
+            "None => read_app_config()?,",
+            "finalize_update_in(\n        &current_exe,\n        &candidate_path,\n        &backup_path,\n        service_was_active,\n        &sha256_hex(&bytes),\n        update_lock.as_mut(),\n        single.as_ref().map(|(root, _)| root.as_path()),\n    )?;",
+        ],
+        // The only assignments are the `let`s themselves (no `mut`, no
+        // later reassignment or shadowing).
+        &[
+            "let single",
+            "single =",
+            "let root_config",
+            "root_config =",
+            "finalize_update_in(",
+        ],
+        &["let mut single", "let mut root_config"],
+    );
+    body_with(
+        "finalize_update_in",
+        &[
+            "if single_root.is_some() {\n            WindowsRefresh::Single\n        } else {\n            WindowsRefresh::Restart\n        },",
+            "let helper_home = match single_root {\n        Some(root) => root.to_path_buf(),\n        None => app_config_dir()?,\n    };",
+        ],
+        &[
+            "let helper_home",
+            "helper_home =",
+            "WindowsRefresh::Restart",
+        ],
+        &["let single_root", "single_root =", "let mut helper_home"],
+    );
+}
+
 #[test]
 fn brand_environment_call_sites_are_pinned() {
     let sources = ProductionSources::read();
@@ -1220,14 +1290,12 @@ fn brand_environment_call_sites_are_pinned() {
         // Every service/helper child is pinned to the resolved home (passed
         // by reference, or by value to an extracted command helper).
         // AITP 0.3: the Windows helper's home is `helper_home`, which is
-        // `app_config_dir()?` unless a single-service root is passed (only
-        // from `update_service_state`, `None` with one service per
-        // environment; the `finalize_update` wrapper passes `None`).
+        // `app_config_dir()?` unless a single-service root is passed (see
+        // `update_paths_take_no_single_root_with_one_service_per_environment`).
         (
             "finalize_update_in",
             &[".env(BRAND.env.home, &helper_home)"],
         ),
-        ("finalize_update_in", &["None => app_config_dir()?,"]),
         (
             "start_linux_background_proxy",
             &[

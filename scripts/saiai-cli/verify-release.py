@@ -261,10 +261,10 @@ def verify_claude_launcher(main: str) -> None:
         "ensure_local_proxy_running_with_start(&config.listen",
         # AITP 0.3: the single service re-reads the configuration after a
         # start; with one service per environment `active_single` is `None`
-        # and the child gets the configuration read above.
+        # and its `else` arm hands the child the configuration and token
+        # read above (bound in one needle; counted once below).
         "let (config, token) = if crate::service_ops::active_single()?.is_some() {",
-        "(&config, token)",
-        "apply_environment(&mut command, config, token)",
+        "} else {\n        (&config, token)\n    };\n    apply_environment(&mut command, config, token);",
         "command.args(args)",
         "command.exec()",
         "command.status()",
@@ -284,6 +284,17 @@ def verify_claude_launcher(main: str) -> None:
         require(
             re.sub(r"\s+", "", required) in compact,
             f"optional Claude launcher contract is missing {required!r}",
+        )
+    # The child's configuration is bound once: one `(config, token)` choice,
+    # one `apply_environment` for the child `command`.
+    for once in (
+        "let(config,token)=",
+        "apply_environment(&mutcommand,",
+        "active_single()",
+    ):
+        require(
+            compact.count(once) == 1,
+            f"optional Claude launcher must contain {once!r} exactly once",
         )
     for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
         require(f'.env("{name}",&proxy)' in compact, f"Claude child proxy is missing {name}")
