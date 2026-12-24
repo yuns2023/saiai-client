@@ -260,15 +260,19 @@ pub(crate) fn remove_rust_test_items(text: &str) -> String {
 }
 
 /// Text of every function named `name` in production text (all `cfg`
-/// variants), matched by braces outside literals. Supports the plain
-/// `fn name(` signatures pinned here: no generics, no braces inside the
-/// signature. Callers accept a needle found in any variant.
+/// variants), matched by braces outside literals. Supports `fn name(` and
+/// generic `fn name<...>` signatures; braces inside const-generic signature
+/// expressions are not supported. Callers accept a needle found in any variant.
 pub(crate) fn function_texts<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
     let mask = literal_mask(text);
-    let signature = format!("fn {name}(");
+    let prefix = format!("fn {name}");
     let mut found = Vec::new();
-    for (start, _) in text.match_indices(&signature) {
+    for (start, _) in text.match_indices(&prefix) {
         if mask[start] {
+            continue;
+        }
+        let next = text.as_bytes().get(start + prefix.len());
+        if !matches!(next, Some(b'(' | b'<')) {
             continue;
         }
         let mut depth = 0_usize;

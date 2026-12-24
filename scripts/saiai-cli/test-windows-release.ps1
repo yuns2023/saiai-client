@@ -275,6 +275,89 @@ exit 0
     Assert-Saiai ($cmdFirst.ExitCode -eq 0 -and $cmdFirst.Output.Contains("Installing SAIAI ") -and $cmdFirst.Output.Contains("Done:")) "CMD wrapper first install failed: $($cmdFirst.Output)"
     Assert-Saiai ((Get-Sha256 (Join-Path $cmdInstall "saiai.exe")) -ceq (Get-Sha256 $binary)) "CMD wrapper first install changed the binary"
 
+    # CMD init-antigravity behavioral tests using a stub saiai.exe inside an
+    # install directory containing parentheses (no real agy or network needed).
+    $agyCmdInstall = Join-Path $temporary "install (agy)"
+    $null = New-Item -ItemType Directory -Path $agyCmdInstall -Force
+    $agyCmdArgsLog = Join-Path $temporary "agy-cmd-args.txt"
+    $agyCmdStub = Join-Path $agyCmdInstall "saiai.exe"
+    $agyStubSource = @"
+using System;
+using System.IO;
+class Program {
+    static int Main(string[] args) {
+        string log = Environment.GetEnvironmentVariable("SAIAI_TEST_ARGS_LOG");
+        if (!string.IsNullOrEmpty(log)) {
+            File.WriteAllLines(log, args);
+        }
+        bool brief = false;
+        foreach (string a in args) if (a == "--brief") brief = true;
+        if (!brief) Console.WriteLine("AGY_STUB_INFO");
+        return 0;
+    }
+}
+"@
+    $agyStubCs = Join-Path $temporary "agy-cmd-stub.cs"
+    [IO.File]::WriteAllText($agyStubCs, $agyStubSource, [Text.Encoding]::UTF8)
+    $escapedStubCs = $agyStubCs.Replace("'", "''")
+    $escapedStubExe = $agyCmdStub.Replace("'", "''")
+    $compileStub = Invoke-SaiaiProcess -Path $legacyPowerShell -Arguments @("-NoProfile", "-NonInteractive", "-Command", "Add-Type -Path '$escapedStubCs' -OutputAssembly '$escapedStubExe' -OutputType ConsoleApplication") -TimeoutMilliseconds 60000
+    Assert-Saiai ($compileStub.ExitCode -eq 0) "Failed to compile CMD Antigravity stub executable: $($compileStub.Output)"
+    $agyStubHash = Get-Sha256 $agyCmdStub
+    $agyStubSize = (Get-Item -LiteralPath $agyCmdStub).Length
+    $agyCmdBundle = Join-Path $temporary "agy-cmd-bundle"
+    $null = New-Item -ItemType Directory -Path $agyCmdBundle -Force
+    Copy-Item -LiteralPath $agyCmdStub -Destination (Join-Path $agyCmdBundle $AssetName)
+    $agyManifest = '{"manifest_schema":1,"client_mode":"local-proxy","configuration_schema_version":1,"version":"9.9.9","assets":{"' + $AssetName + '":{"sha256":"' + $agyStubHash + '","size":' + $agyStubSize + '}}}'
+    [IO.File]::WriteAllText((Join-Path $agyCmdBundle "manifest.json"), $agyManifest, [Text.Encoding]::ASCII)
+    $savedAgyDownload = $env:SAIAI_DOWNLOAD_BASE
+    $savedAgyInstall = $env:SAIAI_INSTALL_DIR
+    $savedAgyArgsLog = $env:SAIAI_TEST_ARGS_LOG
+    try {
+        $env:SAIAI_DOWNLOAD_BASE = ([Uri]$agyCmdBundle).AbsoluteUri.TrimEnd('/')
+        $env:SAIAI_INSTALL_DIR = $agyCmdInstall
+        $env:SAIAI_TEST_ARGS_LOG = $agyCmdArgsLog
+        $env:SAIAI_SKIP_START = "1"
+        $agyKeySpecial = "TEST_ONLY_AGY_CMD_KEY==, WITH SPACE"
+        $agyCmdShort = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, "init-antigravity", "https://output.example.test", $agyKeySpecial, "--replace") -TimeoutMilliseconds 60000
+        Assert-Saiai ($agyCmdShort.ExitCode -eq 0) "CMD init-antigravity failed: $($agyCmdShort.Output)"
+        $recorded = @([IO.File]::ReadAllLines($agyCmdArgsLog))
+        Assert-Saiai (($recorded -join "|") -ceq "init-antigravity|https://output.example.test|$agyKeySpecial|--replace|--brief") "CMD init-antigravity changed arguments: $($recorded -join '|')"
+        Assert-Saiai ($agyCmdShort.Output.Contains("Done: Antigravity is set up for the SAIAI local proxy; setup did not start it.") -and $agyCmdShort.Output.Contains("doctor antigravity") -and $agyCmdShort.Output.Contains("agy logout") -and $agyCmdShort.Output.Contains("uninstall") -and -not $agyCmdShort.Output.Contains("AGY_STUB_INFO") -and -not $agyCmdShort.Output.Contains($agyKeySpecial)) "CMD init-antigravity short output differs: $($agyCmdShort.Output)"
+
+        $env:SAIAI_SETUP_VERBOSE = "1"
+        try {
+            $agyCmdVerbose = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, "init-antigravity", "https://output.example.test", $agyKeySpecial) -TimeoutMilliseconds 60000
+        }
+        finally {
+            Remove-Item Env:SAIAI_SETUP_VERBOSE
+        }
+        Assert-Saiai ($agyCmdVerbose.ExitCode -eq 0 -and $agyCmdVerbose.Output.Contains("AGY_STUB_INFO") -and -not $agyCmdVerbose.Output.Contains("Done:")) "CMD init-antigravity verbose output differs: $($agyCmdVerbose.Output)"
+
+        $agyCmdVerboseArg = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, "init-antigravity", "https://output.example.test", "TEST_ONLY_AGY_KEY", "--verbose") -TimeoutMilliseconds 60000
+        Assert-Saiai ($agyCmdVerboseArg.ExitCode -eq 2) "CMD init-antigravity did not refuse --verbose: $($agyCmdVerboseArg.Output)"
+
+        foreach ($dangling in @("--api-key", "--base-url")) {
+            $agyCmdDangling = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, "init-antigravity", "https://output.example.test", $dangling) -TimeoutMilliseconds 60000
+            Assert-Saiai ($agyCmdDangling.ExitCode -eq 2 -and $agyCmdDangling.Output.Contains("Usage:")) "CMD init-antigravity did not refuse dangling ${dangling}: $($agyCmdDangling.Output)"
+        }
+
+        $agyCmdBare = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, "init-antigravity") -TimeoutMilliseconds 60000
+        Assert-Saiai ($agyCmdBare.ExitCode -eq 2 -and $agyCmdBare.Output.Contains("Usage:")) "CMD bare init-antigravity was not refused: $($agyCmdBare.Output)"
+
+        foreach ($mixedSub in @("Init-Antigravity", "Init-Codex")) {
+            Remove-Item -LiteralPath $agyCmdArgsLog -Force -ErrorAction SilentlyContinue
+            $mixedCanary = "TEST_ONLY_CMD_CANARY_$mixedSub"
+            $cmdMixed = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, $mixedSub, "https://output.example.test", $mixedCanary) -TimeoutMilliseconds 60000
+            Assert-Saiai ($cmdMixed.ExitCode -eq 2 -and $cmdMixed.Output.Contains("Usage:") -and -not $cmdMixed.Output.Contains($mixedCanary) -and -not (Test-Path -LiteralPath $agyCmdArgsLog)) "CMD mixed-case $mixedSub failed safety check: $($cmdMixed.Output)"
+        }
+    }
+    finally {
+        $env:SAIAI_DOWNLOAD_BASE = $savedAgyDownload
+        $env:SAIAI_INSTALL_DIR = $savedAgyInstall
+        $env:SAIAI_TEST_ARGS_LOG = $savedAgyArgsLog
+    }
+
     # SAIAI_INSTALL_DIR: the wrappers refuse exactly the values `saiai
     # uninstall` refuses (kernel src/uninstall.rs explicit_install_dir_ok:
     # absolute and without a `..` component, as Rust reads a Windows path;

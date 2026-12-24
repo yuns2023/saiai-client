@@ -5,6 +5,8 @@ rem Install or reuse SAIAI, apply config, and start the Claude local proxy.
 rem A variable named ERRORLEVEL would hide the real exit code of a program.
 set "ERRORLEVEL="
 if /I "%~1"=="uninstall" goto uninstall
+if /I "%~1"=="init-antigravity" if not "%~1"=="init-antigravity" goto usage
+if /I "%~1"=="init-codex" if not "%~1"=="init-codex" goto usage
 
 rem Setup prints a short summary; SAIAI_SETUP_VERBOSE=1 shows every step and the
 rem full saiai init output. Warnings and errors always show. The arguments are
@@ -15,7 +17,8 @@ set "VERBOSE=0"
 if "%SAIAI_SETUP_VERBOSE%"=="1" set "VERBOSE=1"
 if "%~2"=="" goto usage
 set "PRODUCT=claude"
-if /I "%~1"=="init-codex" set "PRODUCT=codex"
+if "%~1"=="init-codex" set "PRODUCT=codex"
+if "%~1"=="init-antigravity" set "PRODUCT=antigravity"
 rem Look at every argument (only to check it; %%* stays as given).
 set "LAST_ARGUMENT="
 :scan_arguments
@@ -52,16 +55,20 @@ if "%DOWNLOAD_BASE:~-1%"=="/" set "DOWNLOAD_BASE=%DOWNLOAD_BASE:~0,-1%"
 call :install_dir_state
 if "%INSTALL_DIR_STATE%"=="invalid" exit /b 2
 if "%INSTALL_DIR_STATE%"=="unchecked" goto failed_early
-if "%INSTALL_DIR_STATE%"=="valid" (
-  set "INSTALL_DIR=%SAIAI_INSTALL_DIR%"
-) else if not "%LOCALAPPDATA%"=="" (
-  set "INSTALL_DIR=%LOCALAPPDATA%\SAIAI\bin"
-) else if not "%USERPROFILE%"=="" (
-  set "INSTALL_DIR=%USERPROFILE%\AppData\Local\SAIAI\bin"
-) else (
-  echo Cannot resolve the per-user install directory. Set SAIAI_INSTALL_DIR. 1>&2
-  goto failed_early
-)
+if "%INSTALL_DIR_STATE%"=="valid" goto use_saiai_install_dir
+if not "%LOCALAPPDATA%"=="" goto use_localappdata_install_dir
+if not "%USERPROFILE%"=="" goto use_userprofile_install_dir
+echo Cannot resolve the per-user install directory. Set SAIAI_INSTALL_DIR. 1>&2
+goto failed_early
+:use_saiai_install_dir
+set "INSTALL_DIR=%SAIAI_INSTALL_DIR%"
+goto install_dir_selected
+:use_localappdata_install_dir
+set "INSTALL_DIR=%LOCALAPPDATA%\SAIAI\bin"
+goto install_dir_selected
+:use_userprofile_install_dir
+set "INSTALL_DIR=%USERPROFILE%\AppData\Local\SAIAI\bin"
+:install_dir_selected
 
 set "TEMP_ROOT=%TEMP%\saiai-install-%RANDOM%%RANDOM%"
 set "MANIFEST=%TEMP_ROOT%\manifest.json"
@@ -96,10 +103,12 @@ for /f "skip=1 usebackq tokens=1,* delims=:" %%A in (`findstr /n "^" "%EXPECTED%
   if "%%A"=="3" set "RELEASE_VERSION=%%B"
 )
 
-if exist "%INSTALL_PATH%\" (
-  echo Install path is a directory: %INSTALL_PATH% 1>&2
-  goto failed
-)
+if exist "%INSTALL_PATH%\" goto install_path_is_dir
+goto install_path_ok
+:install_path_is_dir
+echo Install path is a directory: %INSTALL_PATH% 1>&2
+goto failed
+:install_path_ok
 
 rem SHA-256 through .NET, not Get-FileHash: started from a PowerShell 7 console,
 rem Windows PowerShell inherits its module path and may not find Get-FileHash.
@@ -146,6 +155,7 @@ rem replaces its step-by-step lines. Success is its exit code, never its output.
 rem The arguments always pass on unchanged as %%*.
 if "%VERBOSE%"=="1" goto configure_verbose
 if "%PRODUCT%"=="codex" goto configure_codex
+if "%PRODUCT%"=="antigravity" goto configure_codex
 "%INSTALL_PATH%" init --brief %*
 set "SAIAI_EXIT=%ERRORLEVEL%"
 goto configured
@@ -157,6 +167,7 @@ goto configured
 
 :configure_verbose
 if "%PRODUCT%"=="codex" goto configure_codex_verbose
+if "%PRODUCT%"=="antigravity" goto configure_codex_verbose
 "%INSTALL_PATH%" init %*
 set "SAIAI_EXIT=%ERRORLEVEL%"
 goto configured
@@ -175,6 +186,7 @@ set SAIAI_COMMAND="%INSTALL_PATH%"
 rem SAIAI_SKIP_START=1 (and only that value) makes saiai init skip the start.
 rem No parenthesized blocks: the install path may contain a parenthesis.
 if "%PRODUCT%"=="codex" goto summary_codex
+if "%PRODUCT%"=="antigravity" goto summary_antigravity
 if "%SAIAI_SKIP_START%"=="1" goto summary_claude_not_started
 echo Done: Claude Code now goes through the SAIAI local proxy.
 echo Next: run claude
@@ -184,6 +196,18 @@ echo Done: Claude Code is set up for the SAIAI local proxy; setup did not start 
 echo Next: %SAIAI_COMMAND% --environment claude start, then run claude
 :summary_claude_check
 echo Check: %SAIAI_COMMAND% doctor claude    Remove: %SAIAI_COMMAND% uninstall
+exit /b 0
+
+:summary_antigravity
+if "%SAIAI_SKIP_START%"=="1" goto summary_antigravity_not_started
+echo Done: Antigravity now goes through the SAIAI local proxy.
+echo Next: run agy (in a new terminal) or %SAIAI_COMMAND% agy
+goto summary_antigravity_check
+:summary_antigravity_not_started
+echo Done: Antigravity is set up for the SAIAI local proxy; setup did not start it.
+echo Next: %SAIAI_COMMAND% --environment default start, then run agy (in a new terminal) or %SAIAI_COMMAND% agy
+:summary_antigravity_check
+echo Check: %SAIAI_COMMAND% doctor antigravity    Disable: %SAIAI_COMMAND% agy logout    Remove all: %SAIAI_COMMAND% uninstall
 exit /b 0
 
 :summary_codex
@@ -213,6 +237,7 @@ exit /b 1
 :usage
 echo Usage: setup.cmd ^<base_url^> ^<api_key^> 1>&2
 echo    or: setup.cmd init-codex ^<base_url^> ^<api_key^> [--websockets] 1>&2
+echo    or: setup.cmd init-antigravity ^<base_url^> ^<api_key^> [--replace] 1>&2
 echo    or: setup.cmd uninstall [--yes] [--dry-run] [--forget-unknown-environments] 1>&2
 echo Every step is shown with SAIAI_SETUP_VERBOSE=1 set. 1>&2
 exit /b 2
@@ -223,13 +248,19 @@ call :install_dir_state
 if "%INSTALL_DIR_STATE%"=="invalid" exit /b 2
 if "%INSTALL_DIR_STATE%"=="unchecked" exit /b 1
 set "UNINSTALL_EXE="
-if "%INSTALL_DIR_STATE%"=="valid" (
-  set "UNINSTALL_EXE=%SAIAI_INSTALL_DIR%\saiai.exe"
-) else if not "%LOCALAPPDATA%"=="" (
-  set "UNINSTALL_EXE=%LOCALAPPDATA%\SAIAI\bin\saiai.exe"
-) else if not "%USERPROFILE%"=="" (
-  set "UNINSTALL_EXE=%USERPROFILE%\AppData\Local\SAIAI\bin\saiai.exe"
-)
+if "%INSTALL_DIR_STATE%"=="valid" goto uninstall_use_saiai_install_dir
+if not "%LOCALAPPDATA%"=="" goto uninstall_use_localappdata
+if not "%USERPROFILE%"=="" goto uninstall_use_userprofile
+goto uninstall_missing
+:uninstall_use_saiai_install_dir
+set "UNINSTALL_EXE=%SAIAI_INSTALL_DIR%\saiai.exe"
+goto uninstall_exe_selected
+:uninstall_use_localappdata
+set "UNINSTALL_EXE=%LOCALAPPDATA%\SAIAI\bin\saiai.exe"
+goto uninstall_exe_selected
+:uninstall_use_userprofile
+set "UNINSTALL_EXE=%USERPROFILE%\AppData\Local\SAIAI\bin\saiai.exe"
+:uninstall_exe_selected
 if not defined UNINSTALL_EXE goto uninstall_missing
 if not exist "%UNINSTALL_EXE%" goto uninstall_missing
 "%UNINSTALL_EXE%" %*

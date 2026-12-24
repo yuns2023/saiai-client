@@ -10,6 +10,7 @@ Usage:
   setup.sh <base_url> <api_key> [--verbose]
   setup.sh init-codex [--verbose]
   setup.sh init-codex <base_url> <api_key> [--websockets] [--verbose]
+  setup.sh init-antigravity <base_url> <api_key> [--replace] [--verbose]
   setup.sh uninstall [--yes] [--dry-run] [--forget-unknown-environments]
 
 The wrapper checks the release manifest on every run. It downloads the binary
@@ -410,6 +411,12 @@ if [ "${1:-}" = "uninstall" ]; then
   usage
   exit 2
 fi
+first_lower="$(printf '%s' "${1:-}" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+if { [ "${first_lower}" = "init-antigravity" ] && [ "${1:-}" != "init-antigravity" ]; } ||
+  { [ "${first_lower}" = "init-codex" ] && [ "${1:-}" != "init-codex" ]; }; then
+  usage
+  exit 2
+fi
 check_install_dir
 
 # macOS: setup writes the current user's profile and loads a LaunchAgent in
@@ -570,17 +577,19 @@ fi
 product=claude
 if [ "${1:-}" = "init-codex" ]; then
   product=codex
+elif [ "${1:-}" = "init-antigravity" ]; then
+  product=antigravity
 fi
 # --brief goes right after the subcommand: after the user's arguments it
 # could be taken as the value of a trailing --api-key or --base-url.
 if [ "${verbose}" = 0 ]; then
-  if [ "${product}" = codex ]; then
-    set -- init-codex --brief "${@:2}"
+  if [ "${product}" = codex ] || [ "${product}" = antigravity ]; then
+    set -- "${1}" --brief "${@:2}"
   else
     set -- --brief "$@"
   fi
 fi
-if [ "${product}" = codex ]; then
+if [ "${product}" = codex ] || [ "${product}" = antigravity ]; then
   SAIAI_BINARY_UPDATED="${binary_updated}" "${install_path}" "$@"
 else
   SAIAI_BINARY_UPDATED="${binary_updated}" "${install_path}" init "$@"
@@ -596,6 +605,15 @@ if [ "${product}" = codex ]; then
   # `saiai codex` starts the proxy when it is not running.
   note "Next: run ${saiai_command} codex"
   note "Check: ${saiai_command} doctor codex    Remove: ${saiai_command} uninstall"
+elif [ "${product}" = antigravity ]; then
+  if [ "${SAIAI_SKIP_START:-}" = 1 ]; then
+    note "Done: Antigravity is set up for the SAIAI local proxy; setup did not start it."
+    note "Next: ${saiai_command} --environment default start, then run agy (in a new terminal) or ${saiai_command} agy"
+  else
+    note "Done: Antigravity now goes through the SAIAI local proxy."
+    note "Next: run agy (in a new terminal) or ${saiai_command} agy"
+  fi
+  note "Check: ${saiai_command} doctor antigravity    Disable: ${saiai_command} agy logout    Remove all: ${saiai_command} uninstall"
 else
   if [ "${SAIAI_SKIP_START:-}" = 1 ]; then
     note "Done: Claude Code is set up for the SAIAI local proxy; setup did not start it."

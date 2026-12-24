@@ -632,9 +632,10 @@ impl ProductionSources {
             None => (None, key),
         };
         let signature = format!("fn {name}(");
+        let generic_signature = format!("fn {name}<");
         let mut found = Vec::new();
         for (file, text) in &self.kernel {
-            if !text.contains(&signature) {
+            if !text.contains(&signature) && !text.contains(&generic_signature) {
                 continue;
             }
             let scopes = match owner {
@@ -934,6 +935,10 @@ fn helper(_: u8) { let _ = env::var(BRAND.env.home); }
 fn stray() { other::scoped(); }
 fn message() { let _ = format!("{x}", x = BRAND.env.home); }
 fn uses_message() { message(); }
+fn generic_fn<T>(_: T) {}
+fn generic_fn_extra<T>(_: T) {}
+mod gen_a { #[cfg(unix)] fn generic_twin<T>(_: T) {} }
+mod gen_b { #[cfg(unix)] fn generic_twin<T>(_: T) {} }
 "##,
         ),
         (
@@ -975,10 +980,12 @@ fn uses_message() { message(); }
     assert_eq!(found("plan"), Ok(("m/plan.rs", 1)));
     assert_eq!(found("claude_desktop::run"), Ok(("desktop/claude.rs", 1)));
     assert_eq!(found("variant"), Ok(("a.rs", 2)));
+    assert_eq!(found("generic_fn"), Ok(("a.rs", 1)));
+    assert_eq!(found("generic_fn_extra"), Ok(("a.rs", 1)));
     for missing in ["in_tests", "deep_in_tests", "fixture_only", "claude::run"] {
         assert!(found(missing).is_err(), "{missing}");
     }
-    for ambiguous in ["twin", "documented"] {
+    for ambiguous in ["twin", "documented", "generic_twin"] {
         assert!(found(ambiguous).is_err(), "{ambiguous}");
     }
     assert!(sources.function_contains("caller", &["env::var(BRAND.env.home)"]));
@@ -1018,7 +1025,7 @@ fn inline_contract_literals_are_present() {
         // version prefix an update candidate must print.
         (
             Kernel,
-            "UpdateSource::GatewayChannel { channel_path } => {\n            let cfg = match &root_config {\n                Some(path) => read_app_config_at_if_present(path)?\n                    .with_context(|| format!(\"{} is missing\", path.display()))?,\n                None => read_app_config()?,\n            };\n            let asset = current_platform_asset_name()?;\n            let (manifest_url, url) = gateway_update_urls(channel_path, &cfg.base_url, &asset);",
+            "UpdateSource::GatewayChannel { channel_path } => {\n            let (cfg, config_dir) = match &root_config {\n                Some(path) => (\n                    read_app_config_at_if_present(path)?\n                        .with_context(|| format!(\"{} is missing\", path.display()))?,\n                    match path.parent() {\n                        Some(parent) => parent.to_path_buf(),\n                        None => app_config_dir()?,\n                    },\n                ),\n                None => (read_app_config()?, app_config_dir()?),\n            };\n            let update_base_url = gateway_update_base_url(&cfg, &config_dir)?;\n            let asset = current_platform_asset_name()?;\n            let (manifest_url, url) = gateway_update_urls(channel_path, &update_base_url, &asset);",
         ),
         // AITP 0.3: `root_config` is only `Some` for a root that switched to
         // the single service; with one service per environment
@@ -1243,7 +1250,7 @@ fn update_paths_take_no_single_root_with_one_service_per_environment() {
             "let single = service_ops::update_service_state()?;",
             "let root_config = match &single {",
             "Some(root.join(CONFIG_FILENAME.get()))\n        }\n        None => None,\n    };\n    let (origin, asset) = match &BRAND.update.source {",
-            "None => read_app_config()?,",
+            "None => (read_app_config()?, app_config_dir()?),",
             "finalize_update_in(\n        &current_exe,\n        &candidate_path,\n        &backup_path,\n        service_was_active,\n        &sha256_hex(&bytes),\n        update_lock.as_mut(),\n        single.as_ref().map(|(root, _)| root.as_path()),\n    )?;",
         ],
         // The only assignments are the `let`s themselves (no `mut`, no
@@ -1360,18 +1367,30 @@ fn brand_environment_call_sites_are_pinned() {
             "after_initialization",
             &["std::env::var(crate::brand::BRAND.env.skip_start)"],
         ),
-        // Local proxy switches. AITP 0.3: `State::new` (one service per
-        // environment) is `State::build` without the single service's
-        // managed set.
-        ("State::new", &["Self::build(cfg, env, None)"]),
+        // Local proxy switches. AITP 0.4: production `run_with_profiles`
+        // calls `State::build_with_agy` directly with `managed = None` (one
+        // service per environment); `State::new` and `State::build` are test
+        // wrappers.
         (
-            "State::build",
+            "run_with_profiles",
+            &[
+                "State::build_with_agy( cfg, env, None, &agy_address.into_iter().collect::<Vec<_>>(), agy_init, )?",
+            ],
+        ),
+        (
+            "State::build_with_agy",
             &["env::var(CHATGPT_CHAT_PASSTHROUGH_ENV.get())"],
         ),
-        ("State::build", &["env::var(DESKTOP_BROWSER_USE_ENV.get())"]),
-        ("State::build", &["env::var(BRAND.env.proxy_verbose)"]),
         (
-            "State::build",
+            "State::build_with_agy",
+            &["env::var(DESKTOP_BROWSER_USE_ENV.get())"],
+        ),
+        (
+            "State::build_with_agy",
+            &["env::var(BRAND.env.proxy_verbose)"],
+        ),
+        (
+            "State::build_with_agy",
             &["None => (OpenAITrace::from_env()?, None),"],
         ),
         (
@@ -2327,7 +2346,7 @@ fn kept_after() {}
 
 /// Brand placeholders in production format strings, the SAIAI text each one
 /// stands for, and the named argument that must bind it in the same call.
-const BRAND_TEXT_TOKENS: [(&str, &str, &str); 6] = [
+const BRAND_TEXT_TOKENS: [(&str, &str, &str); 7] = [
     (
         "{brand_product}",
         "SAIAI",
@@ -2338,6 +2357,7 @@ const BRAND_TEXT_TOKENS: [(&str, &str, &str); 6] = [
         "saiai",
         "brand_binary = BRAND.binary_name",
     ),
+    ("{brand_home}", "SAIAI_HOME", "brand_home = BRAND.env.home"),
     (
         "{brand_skip_start_env}",
         "SAIAI_SKIP_START",
@@ -2547,6 +2567,7 @@ fn brand_text_renders_the_frozen_saiai_bytes() {
         let value = match token {
             "{brand_product}" => brand.product_name,
             "{brand_binary}" => brand.binary_name,
+            "{brand_home}" => brand.env.home,
             "{brand_skip_start_env}" => brand.env.skip_start,
             "{brand_desktop_bin_env}" => brand.env.desktop_bin,
             "{brand_windows_setup}" => brand.update.windows_setup_command.unwrap(),

@@ -190,7 +190,7 @@ function Test-SaiaiDirectoryOverride {
 function Stop-SaiaiForReplacement {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
-        [ValidateSet("claude", "codex")][string]$Product = "claude",
+        [ValidateSet("claude", "codex", "antigravity")][string]$Product = "claude",
         # The short setup output: the stop's standard output is shown only if
         # it fails (stop starts no proxy, so reading its output cannot wait
         # on a detached worker); standard error always reaches the console.
@@ -201,15 +201,22 @@ function Stop-SaiaiForReplacement {
     if ($LASTEXITCODE -ne 0) { throw "Could not inspect the installed SAIAI client's environment support." }
     $stopOutput = ""
     if ($helpText.Contains("--environment")) {
+        $stopEnvironment = if ($Product -eq "antigravity") { "default" } else { $Product }
         if (-not $Quiet) { Write-Host "Stopping only the selected SAIAI environment before updating..." -ForegroundColor DarkGray }
-        if ($Quiet) { $stopOutput = (& $Path --environment $Product stop | Out-String) }
-        else { & $Path --environment $Product stop | Out-Host }
+        if ($Quiet) { $stopOutput = (& $Path --environment $stopEnvironment stop | Out-String) }
+        else { & $Path --environment $stopEnvironment stop | Out-Host }
     }
     else {
-        $variable = if ($Product -eq "codex") { "CODEX_HOME" } else { "CLAUDE_CONFIG_DIR" }
-        $defaultDirectory = Join-Path $env:USERPROFILE ("." + $Product)
-        if ((Test-SaiaiDirectoryOverride -Name $variable -Default $defaultDirectory) -or
-            (Test-SaiaiDirectoryOverride -Name "SAIAI_HOME" -Default (Join-Path $env:USERPROFILE ".saiai"))) {
+        $preserveLegacy = if ($Product -eq "antigravity") {
+            Test-SaiaiDirectoryOverride -Name "SAIAI_HOME" -Default (Join-Path $env:USERPROFILE ".saiai")
+        }
+        else {
+            $variable = if ($Product -eq "codex") { "CODEX_HOME" } else { "CLAUDE_CONFIG_DIR" }
+            $defaultDirectory = Join-Path $env:USERPROFILE ("." + $Product)
+            (Test-SaiaiDirectoryOverride -Name $variable -Default $defaultDirectory) -or
+                (Test-SaiaiDirectoryOverride -Name "SAIAI_HOME" -Default (Join-Path $env:USERPROFILE ".saiai"))
+        }
+        if ($preserveLegacy) {
             Write-Host "Preserving the old shared proxy while installing for a separate environment. If Windows prevents replacement, close the existing client explicitly and retry." -ForegroundColor DarkGray
             return
         }
@@ -516,25 +523,32 @@ function Invoke-Saiai {
             $valueNext = ($argument -ieq "--api-key" -or $argument -ieq "--base-url")
         }
     }
-    $usage = "Usage: Invoke-Saiai <base_url> <api_key> [--verbose] OR Invoke-Saiai init-codex <base_url> <api_key> [--websockets] [--verbose] OR Invoke-Saiai uninstall [--yes] [--dry-run] [--forget-unknown-environments]"
+    $usage = "Usage: Invoke-Saiai <base_url> <api_key> [--verbose] OR Invoke-Saiai init-codex <base_url> <api_key> [--websockets] [--verbose] OR Invoke-Saiai init-antigravity <base_url> <api_key> [--replace] [--verbose] OR Invoke-Saiai uninstall [--yes] [--dry-run] [--forget-unknown-environments]"
     if ($remaining.Count -ge 1 -and $remaining[0] -ceq "uninstall") {
         # Uninstall has no verbose mode (it always shows everything).
         if ([bool]$PSBoundParameters["Verbose"] -or $verboseArgument) {
-            Write-Error $usage
+            [Console]::Error.WriteLine($usage)
             return Complete-SaiaiCommand 2
         }
         $uninstallExitCode = Invoke-SaiaiUninstall -Arguments @($remaining | Select-Object -Skip 1)
         return Complete-SaiaiCommand $uninstallExitCode
     }
+    if ($remaining.Count -ge 1 -and (
+        ($remaining[0] -ieq "init-antigravity" -and $remaining[0] -cne "init-antigravity") -or
+        ($remaining[0] -ieq "init-codex" -and $remaining[0] -cne "init-codex")
+    )) {
+        [Console]::Error.WriteLine($usage)
+        return Complete-SaiaiCommand 2
+    }
     $verbose = $verbose -or $verboseArgument
     $provided = $remaining
     if ($provided.Count -lt 2) {
-        Write-Error $usage
+        [Console]::Error.WriteLine($usage)
         return Complete-SaiaiCommand 2
     }
     if (-not (Test-SaiaiInstallDirectory)) { return Complete-SaiaiCommand 2 }
     $quiet = -not $verbose
-    $product = if ($provided[0] -eq "init-codex") { "codex" } else { "claude" }
+    $product = if ($provided[0] -ceq "init-codex") { "codex" } elseif ($provided[0] -ceq "init-antigravity") { "antigravity" } else { "claude" }
     $temporary = Join-Path ([System.IO.Path]::GetTempPath()) ("saiai-install-" + [guid]::NewGuid().ToString("N"))
 
     try {
@@ -622,15 +636,15 @@ function Invoke-Saiai {
         # never its output.
         # --brief goes right after the subcommand: after the user's arguments
         # it could be taken as the value of a trailing --api-key or --base-url.
-        $brief = if ($quiet) { @("--brief") } else { @() }
         try {
-            if ($product -eq "codex") {
-                $codexArguments = @($provided[0]) + $brief + @($provided | Select-Object -Skip 1)
-                $exitCode = Invoke-SaiaiNative -Path $installPath -Arguments $codexArguments
+            if ($product -eq "codex" -or $product -eq "antigravity") {
+                $subArgs = @($provided | Select-Object -Skip 1)
+                $nativeArguments = if ($quiet) { @($provided[0], "--brief") + $subArgs } else { @($provided[0]) + $subArgs }
+                $exitCode = Invoke-SaiaiNative -Path $installPath -Arguments $nativeArguments
             }
             else {
-                $claudeArguments = @("init") + $brief + $provided
-                $exitCode = Invoke-SaiaiNative -Path $installPath -Arguments $claudeArguments
+                $nativeArguments = if ($quiet) { @("init", "--brief") + $provided } else { @("init") + $provided }
+                $exitCode = Invoke-SaiaiNative -Path $installPath -Arguments $nativeArguments
             }
         }
         finally {
@@ -665,10 +679,24 @@ function Invoke-Saiai {
 # put the install directory on PATH just now; the console that started it
 # finds saiai only in a new terminal. (Piped into iex, this session has it.)
 function Write-SaiaiSummary {
-    param([ValidateSet("claude", "codex")][string]$Product, [string]$Command = "saiai", [switch]$NewTerminal)
+    param([ValidateSet("claude", "codex", "antigravity")][string]$Product, [string]$Command = "saiai", [switch]$NewTerminal)
 
     $later = if ($NewTerminal) { "  (in a new terminal)" } else { "" }
     $skipped = [string]$env:SAIAI_SKIP_START -ceq "1"
+    if ($Product -eq "antigravity") {
+        if ($skipped) {
+            Write-Host "Done: Antigravity is set up for the SAIAI local proxy; setup did not start it."
+            if ($NewTerminal) { Write-Host "Next: $Command --environment default start, then run agy or $Command agy  (in a new terminal)" }
+            else { Write-Host "Next: $Command --environment default start, then run agy (in a new terminal) or $Command agy" }
+        }
+        else {
+            Write-Host "Done: Antigravity now goes through the SAIAI local proxy."
+            if ($NewTerminal) { Write-Host "Next: run agy or $Command agy  (in a new terminal)" }
+            else { Write-Host "Next: run agy (in a new terminal) or $Command agy" }
+        }
+        Write-Host "Check: $Command doctor antigravity    Disable: $Command agy logout    Remove all: $Command uninstall$later"
+        return
+    }
     if ($Product -eq "codex") {
         if ($skipped) { Write-Host "Done: Codex is set up for the SAIAI local proxy; setup did not start it." }
         else { Write-Host "Done: Codex is set up for the SAIAI local proxy." }

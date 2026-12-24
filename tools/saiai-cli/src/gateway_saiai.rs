@@ -389,6 +389,54 @@ mod tests {
         assert!(!proof.claim_enrollment(&url, "TEST_ONLY_EXTRA_16", true));
     }
 
+    /// Three routes (Claude, Codex, Antigravity) enroll order-independently
+    /// without consuming the 16-slot on-demand budget, and signing an
+    /// Antigravity rewritten target binds the Antigravity API key.
+    #[tokio::test]
+    async fn antigravity_route_enrolls_without_budget_and_signs_rewritten_target() {
+        const KEY_CLAUDE: &str = "MOCK_ONLY_ROUTE_CLAUDE";
+        const KEY_CODEX: &str = "MOCK_ONLY_ROUTE_CODEX";
+        const KEY_AGY: &str = "MOCK_ONLY_ROUTE_AGY";
+        const TARGET: &str = "/antigravity/v1internal:streamGenerateContent?alt=sse";
+
+        saiai();
+        let (url, mut requests) = gateway(Enroll::Hold).await;
+        let directory = tempfile::tempdir().unwrap();
+        ClientProof::load_for_version(directory.path(), "test-version")
+            .unwrap()
+            .record_device(&url, KEY_AGY, DEVICE)
+            .unwrap();
+        let session = start(
+            Some(directory.path()),
+            &[(&url, KEY_CLAUDE), (&url, KEY_CODEX), (&url, KEY_AGY)],
+        );
+        let mut enrolled = std::collections::HashSet::new();
+        for _ in 0..3 {
+            let enrollment = next_enrollment(&mut requests).await;
+            let auth = authorization(&enrollment)
+                .expect("enrollment carries Authorization")
+                .to_string();
+            enrolled.insert(auth);
+        }
+        assert_eq!(
+            enrolled,
+            std::collections::HashSet::from([
+                format!("Bearer {KEY_CLAUDE}"),
+                format!("Bearer {KEY_CODEX}"),
+                format!("Bearer {KEY_AGY}"),
+            ])
+        );
+        let proof = loaded(&session).await;
+        let headers = sign(&session, &url, "POST", TARGET, Some(KEY_AGY));
+        assert_eq!(headers.len(), 1);
+        assert_eq!(headers[0].0, "x-saiai-client-proof");
+        verify(&proof, &headers[0].1, "POST", TARGET, KEY_AGY);
+        for index in 0..16 {
+            assert!(proof.claim_enrollment(&url, &format!("TEST_ONLY_AGY_EXTRA_{index}"), true));
+        }
+        assert!(!proof.claim_enrollment(&url, "TEST_ONLY_AGY_EXTRA_16", true));
+    }
+
     /// Unenrolled credentials and non-Bearer requests stay unsigned; an
     /// unknown Bearer is enrolled on demand in the background.
     #[tokio::test]
