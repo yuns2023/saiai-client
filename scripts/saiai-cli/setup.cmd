@@ -54,16 +54,20 @@ if "%DOWNLOAD_BASE:~-1%"=="/" set "DOWNLOAD_BASE=%DOWNLOAD_BASE:~0,-1%"
 call :install_dir_state
 if "%INSTALL_DIR_STATE%"=="invalid" exit /b 2
 if "%INSTALL_DIR_STATE%"=="unchecked" goto failed_early
-if "%INSTALL_DIR_STATE%"=="valid" (
-  set "INSTALL_DIR=%SAIAI_INSTALL_DIR%"
-) else if not "%LOCALAPPDATA%"=="" (
-  set "INSTALL_DIR=%LOCALAPPDATA%\SAIAI\bin"
-) else if not "%USERPROFILE%"=="" (
-  set "INSTALL_DIR=%USERPROFILE%\AppData\Local\SAIAI\bin"
-) else (
-  echo Cannot resolve the per-user install directory. Set SAIAI_INSTALL_DIR. 1>&2
-  goto failed_early
-)
+if "%INSTALL_DIR_STATE%"=="valid" goto use_saiai_install_dir
+if not "%LOCALAPPDATA%"=="" goto use_localappdata_install_dir
+if not "%USERPROFILE%"=="" goto use_userprofile_install_dir
+echo Cannot resolve the per-user install directory. Set SAIAI_INSTALL_DIR. 1>&2
+goto failed_early
+:use_saiai_install_dir
+set "INSTALL_DIR=%SAIAI_INSTALL_DIR%"
+goto install_dir_selected
+:use_localappdata_install_dir
+set "INSTALL_DIR=%LOCALAPPDATA%\SAIAI\bin"
+goto install_dir_selected
+:use_userprofile_install_dir
+set "INSTALL_DIR=%USERPROFILE%\AppData\Local\SAIAI\bin"
+:install_dir_selected
 
 set "TEMP_ROOT=%TEMP%\saiai-install-%RANDOM%%RANDOM%"
 set "MANIFEST=%TEMP_ROOT%\manifest.json"
@@ -98,10 +102,12 @@ for /f "skip=1 usebackq tokens=1,* delims=:" %%A in (`findstr /n "^" "%EXPECTED%
   if "%%A"=="3" set "RELEASE_VERSION=%%B"
 )
 
-if exist "%INSTALL_PATH%\" (
-  echo Install path is a directory: %INSTALL_PATH% 1>&2
-  goto failed
-)
+if exist "%INSTALL_PATH%\" goto install_path_is_dir
+goto install_path_ok
+:install_path_is_dir
+echo Install path is a directory: %INSTALL_PATH% 1>&2
+goto failed
+:install_path_ok
 
 rem SHA-256 through .NET, not Get-FileHash: started from a PowerShell 7 console,
 rem Windows PowerShell inherits its module path and may not find Get-FileHash.
@@ -241,13 +247,19 @@ call :install_dir_state
 if "%INSTALL_DIR_STATE%"=="invalid" exit /b 2
 if "%INSTALL_DIR_STATE%"=="unchecked" exit /b 1
 set "UNINSTALL_EXE="
-if "%INSTALL_DIR_STATE%"=="valid" (
-  set "UNINSTALL_EXE=%SAIAI_INSTALL_DIR%\saiai.exe"
-) else if not "%LOCALAPPDATA%"=="" (
-  set "UNINSTALL_EXE=%LOCALAPPDATA%\SAIAI\bin\saiai.exe"
-) else if not "%USERPROFILE%"=="" (
-  set "UNINSTALL_EXE=%USERPROFILE%\AppData\Local\SAIAI\bin\saiai.exe"
-)
+if "%INSTALL_DIR_STATE%"=="valid" goto uninstall_use_saiai_install_dir
+if not "%LOCALAPPDATA%"=="" goto uninstall_use_localappdata
+if not "%USERPROFILE%"=="" goto uninstall_use_userprofile
+goto uninstall_missing
+:uninstall_use_saiai_install_dir
+set "UNINSTALL_EXE=%SAIAI_INSTALL_DIR%\saiai.exe"
+goto uninstall_exe_selected
+:uninstall_use_localappdata
+set "UNINSTALL_EXE=%LOCALAPPDATA%\SAIAI\bin\saiai.exe"
+goto uninstall_exe_selected
+:uninstall_use_userprofile
+set "UNINSTALL_EXE=%USERPROFILE%\AppData\Local\SAIAI\bin\saiai.exe"
+:uninstall_exe_selected
 if not defined UNINSTALL_EXE goto uninstall_missing
 if not exist "%UNINSTALL_EXE%" goto uninstall_missing
 "%UNINSTALL_EXE%" %*
