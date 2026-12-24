@@ -297,7 +297,12 @@ class Program {
     }
 }
 "@
-    Add-Type -TypeDefinition $agyStubSource -OutputAssembly $agyCmdStub -OutputType ConsoleApplication
+    $agyStubCs = Join-Path $temporary "agy-cmd-stub.cs"
+    [IO.File]::WriteAllText($agyStubCs, $agyStubSource, [Text.Encoding]::UTF8)
+    $escapedStubCs = $agyStubCs.Replace("'", "''")
+    $escapedStubExe = $agyCmdStub.Replace("'", "''")
+    $compileStub = Invoke-SaiaiProcess -Path $legacyPowerShell -Arguments @("-NoProfile", "-NonInteractive", "-Command", "Add-Type -Path '$escapedStubCs' -OutputAssembly '$escapedStubExe' -OutputType ConsoleApplication") -TimeoutMilliseconds 60000
+    Assert-Saiai ($compileStub.ExitCode -eq 0) "Failed to compile CMD Antigravity stub executable: $($compileStub.Output)"
     $agyStubHash = Get-Sha256 $agyCmdStub
     $agyStubSize = (Get-Item -LiteralPath $agyCmdStub).Length
     $agyCmdBundle = Join-Path $temporary "agy-cmd-bundle"
