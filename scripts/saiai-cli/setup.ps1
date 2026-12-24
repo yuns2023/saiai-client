@@ -178,6 +178,29 @@ function Add-SaiaiPath {
     }
 }
 
+# Ensures the managed shims directory is the first entry in this PowerShell
+# session's $env:Path without modifying the persisted User Path (which
+# `saiai init-antigravity` already manages).
+function Set-SaiaiShimsFirstInSessionPath {
+    param([Parameter(Mandatory = $true)][string]$Directory)
+
+    $comparison = [System.StringComparison]::OrdinalIgnoreCase
+    $target = $Directory.TrimEnd('\')
+    if ([string]::IsNullOrWhiteSpace($target)) { return $false }
+
+    $rawPath = [string]$env:Path
+    $parts = @($rawPath.Split(';') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    $remaining = @($parts | Where-Object {
+        -not [string]::Equals($_.TrimEnd('\'), $target, $comparison)
+    })
+    if ($parts.Count -gt 0 -and [string]::Equals($parts[0].TrimEnd('\'), $target, $comparison) -and $remaining.Count -eq ($parts.Count - 1)) {
+        return $true
+    }
+
+    $env:Path = (@($target) + $remaining) -join ';'
+    return $true
+}
+
 function Test-SaiaiDirectoryOverride {
     param([string]$Name, [string]$Default)
     $raw = [Environment]::GetEnvironmentVariable($Name, "Process")
@@ -650,12 +673,31 @@ function Invoke-Saiai {
         finally {
             $env:SAIAI_BINARY_UPDATED = $previousBinaryUpdated
         }
+        $shimsReadyInSession = $false
+        if ($product -eq "antigravity" -and $exitCode -eq 0) {
+            try {
+                $saiaiHomeRaw = [Environment]::GetEnvironmentVariable("SAIAI_HOME", "Process")
+                $shimsDir = $null
+                if (-not [string]::IsNullOrWhiteSpace($saiaiHomeRaw)) {
+                    $shimsDir = Join-Path ([IO.Path]::GetFullPath($saiaiHomeRaw)) "shims"
+                }
+                elseif (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+                    $shimsDir = Join-Path ([IO.Path]::GetFullPath($env:USERPROFILE)) ".saiai\shims"
+                }
+                if (-not [string]::IsNullOrWhiteSpace($shimsDir) -and (Test-Path -LiteralPath $shimsDir -PathType Container)) {
+                    $shimsReadyInSession = [bool](Set-SaiaiShimsFirstInSessionPath -Directory $shimsDir)
+                }
+            }
+            catch {
+                $shimsReadyInSession = $false
+            }
+        }
         if ($quiet) {
             if ($exitCode -ne 0) {
                 [Console]::Error.WriteLine("SAIAI setup failed (saiai exited with $exitCode). Run the same command with --verbose to see every step.")
             }
             else {
-                Write-SaiaiSummary -Product $product -Command $saiaiCommand -NewTerminal:($saiaiCommand -ceq "saiai" -and [bool]$script:SaiaiStandalone -and [bool]$script:SaiaiPathAdded)
+                Write-SaiaiSummary -Product $product -Command $saiaiCommand -NewTerminal:($saiaiCommand -ceq "saiai" -and [bool]$script:SaiaiStandalone -and [bool]$script:SaiaiPathAdded) -ShimsReadyInSession:($shimsReadyInSession -and -not [bool]$script:SaiaiStandalone)
             }
         }
         return Complete-SaiaiCommand $exitCode
@@ -678,8 +720,15 @@ function Invoke-Saiai {
 # -NewTerminal: this script ran as its own process (powershell -File) and
 # put the install directory on PATH just now; the console that started it
 # finds saiai only in a new terminal. (Piped into iex, this session has it.)
+# -ShimsReadyInSession: for Antigravity in an iex session, the managed shims
+# directory exists and has been placed first on this session's $env:Path.
 function Write-SaiaiSummary {
-    param([ValidateSet("claude", "codex", "antigravity")][string]$Product, [string]$Command = "saiai", [switch]$NewTerminal)
+    param(
+        [ValidateSet("claude", "codex", "antigravity")][string]$Product,
+        [string]$Command = "saiai",
+        [switch]$NewTerminal,
+        [switch]$ShimsReadyInSession
+    )
 
     $later = if ($NewTerminal) { "  (in a new terminal)" } else { "" }
     $skipped = [string]$env:SAIAI_SKIP_START -ceq "1"
@@ -687,11 +736,13 @@ function Write-SaiaiSummary {
         if ($skipped) {
             Write-Host "Done: Antigravity is set up for the SAIAI local proxy; setup did not start it."
             if ($NewTerminal) { Write-Host "Next: $Command --environment default start, then run agy or $Command agy  (in a new terminal)" }
+            elseif ($ShimsReadyInSession) { Write-Host "Next: $Command --environment default start, then run agy (or $Command agy)" }
             else { Write-Host "Next: $Command --environment default start, then run agy (in a new terminal) or $Command agy" }
         }
         else {
             Write-Host "Done: Antigravity now goes through the SAIAI local proxy."
             if ($NewTerminal) { Write-Host "Next: run agy or $Command agy  (in a new terminal)" }
+            elseif ($ShimsReadyInSession) { Write-Host "Next: run agy (or $Command agy)" }
             else { Write-Host "Next: run agy (in a new terminal) or $Command agy" }
         }
         Write-Host "Check: $Command doctor antigravity    Disable: $Command agy logout    Remove all: $Command uninstall$later"
