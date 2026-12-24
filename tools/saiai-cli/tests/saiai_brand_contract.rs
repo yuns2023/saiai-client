@@ -138,7 +138,7 @@ impl Sandbox {
         {
             let launchctl = fake_bin.join("launchctl");
             if !launchctl.exists() {
-                std::fs::write(&launchctl, "#!/bin/sh\nexit 0\n").unwrap();
+                std::fs::write(&launchctl, "#!/bin/sh\nexit 1\n").unwrap();
                 std::fs::set_permissions(&launchctl, std::fs::Permissions::from_mode(0o755))
                     .unwrap();
             }
