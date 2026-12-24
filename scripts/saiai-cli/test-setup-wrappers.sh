@@ -372,19 +372,29 @@ test ! -e "${invoked}"
 test "$(wc -l <"${curl_log}")" -eq "${curl_before}"
 grep -Fq 'Usage:' "${output}"
 
-# Mixed-case init-antigravity is refused immediately before curl/binary without echoing secrets.
-for mixed in Init-Antigravity INIT-ANTIGRAVITY init-Antigravity; do
-  canary="TEST_ONLY_CANARY_MIXED_${mixed}"
-  curl_before="$(wc -l <"${curl_log}")"
-  set +e; run_setup "${mixed}" "https://gateway.example.test" "${canary}"; mixed_status=$?; set -e
-  test "${mixed_status}" -eq 2
-  test ! -e "${invoked}"
-  test "$(wc -l <"${curl_log}")" -eq "${curl_before}"
-  grep -Fq 'Usage:' "${output}"
-  if grep -Fq "${canary}" "${output}"; then
-    echo "mixed-case ${mixed} leaked secret canary in output" >&2
-    exit 1
-  fi
+# Mixed-case init-antigravity and init-codex are refused immediately before curl/binary
+# (including with leading or trailing --verbose) without echoing secrets.
+for mixed in Init-Antigravity INIT-ANTIGRAVITY init-Antigravity Init-Codex INIT-CODEX init-Codex; do
+  for mode in plain leading_verbose trailing_verbose; do
+    canary="TEST_ONLY_CANARY_MIXED_${mixed}_${mode}"
+    curl_before="$(wc -l <"${curl_log}")"
+    set +e
+    case "${mode}" in
+      plain) run_setup "${mixed}" "https://gateway.example.test" "${canary}" ;;
+      leading_verbose) run_setup --verbose "${mixed}" "https://gateway.example.test" "${canary}" ;;
+      trailing_verbose) run_setup "${mixed}" "https://gateway.example.test" "${canary}" --verbose ;;
+    esac
+    mixed_status=$?
+    set -e
+    test "${mixed_status}" -eq 2
+    test ! -e "${invoked}"
+    test "$(wc -l <"${curl_log}")" -eq "${curl_before}"
+    grep -Fq 'Usage:' "${output}"
+    if grep -Fq "${canary}" "${output}"; then
+      echo "mixed-case ${mixed} (${mode}) leaked secret canary in output" >&2
+      exit 1
+    fi
+  done
 done
 
 mkdir -p "${home}/.saiai"

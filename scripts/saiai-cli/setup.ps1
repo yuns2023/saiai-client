@@ -527,25 +527,28 @@ function Invoke-Saiai {
     if ($remaining.Count -ge 1 -and $remaining[0] -ceq "uninstall") {
         # Uninstall has no verbose mode (it always shows everything).
         if ([bool]$PSBoundParameters["Verbose"] -or $verboseArgument) {
-            Write-Error $usage
+            [Console]::Error.WriteLine($usage)
             return Complete-SaiaiCommand 2
         }
         $uninstallExitCode = Invoke-SaiaiUninstall -Arguments @($remaining | Select-Object -Skip 1)
         return Complete-SaiaiCommand $uninstallExitCode
     }
-    if ($remaining.Count -ge 1 -and $remaining[0] -ieq "init-antigravity" -and $remaining[0] -cne "init-antigravity") {
-        Write-Error $usage
+    if ($remaining.Count -ge 1 -and (
+        ($remaining[0] -ieq "init-antigravity" -and $remaining[0] -cne "init-antigravity") -or
+        ($remaining[0] -ieq "init-codex" -and $remaining[0] -cne "init-codex")
+    )) {
+        [Console]::Error.WriteLine($usage)
         return Complete-SaiaiCommand 2
     }
     $verbose = $verbose -or $verboseArgument
     $provided = $remaining
     if ($provided.Count -lt 2) {
-        Write-Error $usage
+        [Console]::Error.WriteLine($usage)
         return Complete-SaiaiCommand 2
     }
     if (-not (Test-SaiaiInstallDirectory)) { return Complete-SaiaiCommand 2 }
     $quiet = -not $verbose
-    $product = if ($provided[0] -eq "init-codex") { "codex" } elseif ($provided[0] -ceq "init-antigravity") { "antigravity" } else { "claude" }
+    $product = if ($provided[0] -ceq "init-codex") { "codex" } elseif ($provided[0] -ceq "init-antigravity") { "antigravity" } else { "claude" }
     $temporary = Join-Path ([System.IO.Path]::GetTempPath()) ("saiai-install-" + [guid]::NewGuid().ToString("N"))
 
     try {

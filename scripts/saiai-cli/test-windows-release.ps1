@@ -345,10 +345,12 @@ class Program {
         $agyCmdBare = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, "init-antigravity") -TimeoutMilliseconds 60000
         Assert-Saiai ($agyCmdBare.ExitCode -eq 2 -and $agyCmdBare.Output.Contains("Usage:")) "CMD bare init-antigravity was not refused: $($agyCmdBare.Output)"
 
-        Remove-Item -LiteralPath $agyCmdArgsLog -Force -ErrorAction SilentlyContinue
-        $agyCanary = "TEST_ONLY_CMD_CANARY_SECRET"
-        $agyCmdMixed = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, "Init-Antigravity", "https://output.example.test", $agyCanary) -TimeoutMilliseconds 60000
-        Assert-Saiai ($agyCmdMixed.ExitCode -eq 2 -and $agyCmdMixed.Output.Contains("Usage:") -and -not $agyCmdMixed.Output.Contains($agyCanary) -and -not (Test-Path -LiteralPath $agyCmdArgsLog)) "CMD mixed-case Init-Antigravity failed safety check: $($agyCmdMixed.Output)"
+        foreach ($mixedSub in @("Init-Antigravity", "Init-Codex")) {
+            Remove-Item -LiteralPath $agyCmdArgsLog -Force -ErrorAction SilentlyContinue
+            $mixedCanary = "TEST_ONLY_CMD_CANARY_$mixedSub"
+            $cmdMixed = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, $mixedSub, "https://output.example.test", $mixedCanary) -TimeoutMilliseconds 60000
+            Assert-Saiai ($cmdMixed.ExitCode -eq 2 -and $cmdMixed.Output.Contains("Usage:") -and -not $cmdMixed.Output.Contains($mixedCanary) -and -not (Test-Path -LiteralPath $agyCmdArgsLog)) "CMD mixed-case $mixedSub failed safety check: $($cmdMixed.Output)"
+        }
     }
     finally {
         $env:SAIAI_DOWNLOAD_BASE = $savedAgyDownload

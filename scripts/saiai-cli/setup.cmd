@@ -6,6 +6,7 @@ rem A variable named ERRORLEVEL would hide the real exit code of a program.
 set "ERRORLEVEL="
 if /I "%~1"=="uninstall" goto uninstall
 if /I "%~1"=="init-antigravity" if not "%~1"=="init-antigravity" goto usage
+if /I "%~1"=="init-codex" if not "%~1"=="init-codex" goto usage
 
 rem Setup prints a short summary; SAIAI_SETUP_VERBOSE=1 shows every step and the
 rem full saiai init output. Warnings and errors always show. The arguments are
@@ -16,7 +17,7 @@ set "VERBOSE=0"
 if "%SAIAI_SETUP_VERBOSE%"=="1" set "VERBOSE=1"
 if "%~2"=="" goto usage
 set "PRODUCT=claude"
-if /I "%~1"=="init-codex" set "PRODUCT=codex"
+if "%~1"=="init-codex" set "PRODUCT=codex"
 if "%~1"=="init-antigravity" set "PRODUCT=antigravity"
 rem Look at every argument (only to check it; %%* stays as given).
 set "LAST_ARGUMENT="

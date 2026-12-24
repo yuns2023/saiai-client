@@ -935,6 +935,10 @@ fn helper(_: u8) { let _ = env::var(BRAND.env.home); }
 fn stray() { other::scoped(); }
 fn message() { let _ = format!("{x}", x = BRAND.env.home); }
 fn uses_message() { message(); }
+fn generic_fn<T>(_: T) {}
+fn generic_fn_extra<T>(_: T) {}
+mod gen_a { #[cfg(unix)] fn generic_twin<T>(_: T) {} }
+mod gen_b { #[cfg(unix)] fn generic_twin<T>(_: T) {} }
 "##,
         ),
         (
@@ -976,10 +980,12 @@ fn uses_message() { message(); }
     assert_eq!(found("plan"), Ok(("m/plan.rs", 1)));
     assert_eq!(found("claude_desktop::run"), Ok(("desktop/claude.rs", 1)));
     assert_eq!(found("variant"), Ok(("a.rs", 2)));
+    assert_eq!(found("generic_fn"), Ok(("a.rs", 1)));
+    assert_eq!(found("generic_fn_extra"), Ok(("a.rs", 1)));
     for missing in ["in_tests", "deep_in_tests", "fixture_only", "claude::run"] {
         assert!(found(missing).is_err(), "{missing}");
     }
-    for ambiguous in ["twin", "documented"] {
+    for ambiguous in ["twin", "documented", "generic_twin"] {
         assert!(found(ambiguous).is_err(), "{ambiguous}");
     }
     assert!(sources.function_contains("caller", &["env::var(BRAND.env.home)"]));

@@ -227,12 +227,12 @@ $Body
     ) 'unexpected standalone Antigravity output'
     if (Test-Path $calls) { Remove-Item $calls }
     $agyBare = Invoke-WrapperChild "exit (Invoke-Saiai init-antigravity)" $setupEnvironment
-    if ($agyBare.ExitCode -eq 0 -or -not $agyBare.Error.Contains('Usage: Invoke-Saiai') -or (Test-Path $calls)) { throw "bare init-antigravity was not refused: $($agyBare.ExitCode) $($agyBare.Error)" }
-    foreach ($mixed in @('Init-Antigravity', 'INIT-ANTIGRAVITY')) {
+    if ($agyBare.ExitCode -ne 2 -or -not $agyBare.Error.Contains('Usage: Invoke-Saiai') -or (Test-Path $calls)) { throw "bare init-antigravity was not refused with exit 2: $($agyBare.ExitCode) $($agyBare.Error)" }
+    foreach ($mixed in @('Init-Antigravity', 'INIT-ANTIGRAVITY', 'Init-Codex', 'INIT-CODEX')) {
         $canary = "TEST_ONLY_CANARY_$mixed"
-        $agyMixed = Invoke-WrapperChild "exit (Invoke-Saiai $mixed 'https://gateway.example.test' '$canary')" $setupEnvironment
-        if ($agyMixed.ExitCode -eq 0 -or -not $agyMixed.Error.Contains('Usage: Invoke-Saiai') -or (Test-Path $calls)) { throw "mixed-case $mixed was not refused: $($agyMixed.ExitCode) $($agyMixed.Error)" }
-        if ($agyMixed.Output.Contains($canary) -or $agyMixed.Error.Contains($canary)) { throw "mixed-case $mixed leaked canary secret" }
+        $mixedResult = Invoke-WrapperChild "exit (Invoke-Saiai $mixed 'https://gateway.example.test' '$canary')" $setupEnvironment
+        if ($mixedResult.ExitCode -ne 2 -or -not $mixedResult.Error.Contains('Usage: Invoke-Saiai') -or (Test-Path $calls)) { throw "mixed-case $mixed was not refused with exit 2: $($mixedResult.ExitCode) $($mixedResult.Error)" }
+        if ($mixedResult.Output.Contains($canary) -or $mixedResult.Error.Contains($canary)) { throw "mixed-case $mixed leaked canary secret" }
     }
 
     $notStarted = $setupEnvironment.Clone()
@@ -278,13 +278,13 @@ $Body
     $failedVerbose = Invoke-WrapperChild "exit (Invoke-Saiai 'https://gateway.example.test' 'TEST_ONLY_KEY' --verbose)" $failing
     if ($failedVerbose.ExitCode -ne 7 -or $failedVerbose.Error.Contains('SAIAI setup failed')) { throw "failed --verbose setup output differs: $($failedVerbose.Error)" }
 
-    # Usage errors fail (Write-Error under Stop, as before: exit 1), with
+    # Usage errors return exit 2 on stderr without throwing under Stop, with
     # -Verbose / --verbose and uninstall included, before anything is
     # downloaded or run.
     if (Test-Path $calls) { Remove-Item $calls }
     foreach ($form in @("Invoke-Saiai 'https://gateway.example.test'", "Invoke-Saiai '--verbose' uninstall --yes", "Invoke-Saiai -Verbose uninstall --dry-run")) {
         $usage = Invoke-WrapperChild "exit ($form)" $setupEnvironment
-        if ($usage.ExitCode -eq 0 -or -not $usage.Error.Contains('Usage: Invoke-Saiai') -or (Test-Path $calls)) { throw "$form usage differs: $($usage.ExitCode) $($usage.Output) $($usage.Error)" }
+        if ($usage.ExitCode -ne 2 -or -not $usage.Error.Contains('Usage: Invoke-Saiai') -or (Test-Path $calls)) { throw "$form usage differs: $($usage.ExitCode) $($usage.Output) $($usage.Error)" }
     }
 
     # The value after --api-key / --base-url is passed on as given, even when

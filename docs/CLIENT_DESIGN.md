@@ -1067,7 +1067,7 @@ AITP 是公开内核（`tools/saiai-cli/kernel/`）自带的通用发行版：
 提示中改用 `release_page`。SAIAI 发布构建（`-p saiai --bin saiai`）不包含 AITP
 数据，`verify-release.py --artifact` 对构建产物逐个检查。
 
-**内核 0.2 的可选功能与 SAIAI**（自 0.2.1 起；子模块现钉在 AITP 0.3.0 之后的 main 提交 a124bab = v0.3.0 + AITP #61，见下文"内核 0.3 与 SAIAI"）：
+**内核 0.2 的可选功能与 SAIAI**（自 0.2.1 起；历史演进见下文"内核 0.3 与 SAIAI"与"内核 0.4 与 SAIAI"，当前子模块钉在 `67bf50753c3b546f3a2b1195934d410fc4bde55b`）：
 
 - 多服务商与本机密钥（provider profiles）只在入口用 `run_with(…, Features::provider_profiles())`
   打开时生效，且内核拒绝给带 Gateway 扩展的发行版打开。AITP 打开：Claude 服务商存在
@@ -1098,7 +1098,7 @@ AITP 是公开内核（`tools/saiai-cli/kernel/`）自带的通用发行版：
   请求和超过 8 MiB 的正文只记长度与 SHA-256；Linux 自更新后服务改用替换后的安装路径
   启动（之前可能是 `(deleted)` 路径），程序文件不存在时给出新的错误提示。
 
-**内核 0.3 与 SAIAI**（子模块钉在 AITP a124bab = v0.3.0 + #61）：
+**内核 0.3 与 SAIAI**（历史阶段曾钉在 AITP `a124bab` = v0.3.0 + #61；当前已升级至 `67bf50753c3b546f3a2b1195934d410fc4bde55b`，见下文"内核 0.4 与 SAIAI"）：
 
 - 产品策略：内核 0.3 把散落的 provider profiles 判断收成一个产品策略（`product_policy.rs`）。
   SAIAI（profiles 关）是 `ClaudeRouting::Preserve`、`Cli::Single`、`PrivateFiles::Compatible`、
@@ -1149,10 +1149,13 @@ AITP 是公开内核（`tools/saiai-cli/kernel/`）自带的通用发行版：
     （及同目录 `-session` 标记）由官方 `agy`、AITP 与 SAIAI **全局共享**：不同的
     `SAIAI_HOME`/`AITP_HOME` 不能同时维护两套独立的外部登录；`--replace` 会显式覆盖已有的
     原生 Google 登录或其他安装的占位符。
-  - 专用 Antigravity 监听器拦截 `daily-cloudcode-pa.googleapis.com:443`，将
-    `/v1internal:*` 重写为 `/antigravity/v1internal:*`，替换出站 `Authorization` 为
-    Antigravity Gateway Key，并由 `SaiaiGateway` 按重写后的目标路径与 Key 后台注册并签发
-    `x-saiai-client-proof`（同时剥离客户端伪造的同名请求头）。
+  - 专用 Antigravity 监听器拦截 `daily-cloudcode-pa.googleapis.com:443`，仅将白名单内的
+    `/v1internal:*` RPC（`streamGenerateContent?alt=sse`、`loadCodeAssist`、
+    `fetchAvailableModels`、`fetchAdminControls`、`listExperiments`、
+    `retrieveUserQuotaSummary`）重写并转发至 `/antigravity/v1internal:*`（其余路径按本地处理
+    或拒绝），替换出站 `Authorization` 为 Antigravity Gateway Key；`SaiaiGateway` 在完成设备
+    注册后按重写后的目标路径与 Key 签发 `x-saiai-client-proof`（同时剥离客户端伪造的同名请求
+    头），首次注册完成前或签名不可用时仍允许无签名转发。
 - CLI 与包装脚本边界：
   - 支持 `init-antigravity`、`agy`、`agy status`、`agy logout`（仅停用 Antigravity Gateway
     模式；按独立/混合模式停止或重载服务）、`doctor antigravity`、`uninstall`（移除全部

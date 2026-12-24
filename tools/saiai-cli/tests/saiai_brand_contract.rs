@@ -107,9 +107,10 @@ impl Sandbox {
         text
     }
 
-    /// Creates an executable stub `agy` on a controlled PATH, sets
-    /// `SHELL=/bin/sh`, and removes `ZDOTDIR` so Antigravity init/status/doctor
-    /// never touch the host's real shell profile or `agy` binary.
+    /// Creates executable stubs (`agy`, `systemctl`, and on macOS `launchctl`)
+    /// on a controlled PATH, sets `SHELL=/bin/sh`, and removes `ZDOTDIR` so
+    /// Antigravity init/status/doctor/uninstall never touch the host's real
+    /// `agy` binary, shell profile, or user service manager.
     #[cfg(unix)]
     fn with_fake_agy<'a>(&self, command: &'a mut Command) -> &'a mut Command {
         use std::os::unix::fs::PermissionsExt;
@@ -124,10 +125,26 @@ impl Sandbox {
             .unwrap();
             std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        let systemctl = fake_bin.join("systemctl");
+        if !systemctl.exists() {
+            std::fs::write(&systemctl, "#!/bin/sh\nexit 1\n").unwrap();
+            std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         command
             .env("PATH", format!("{}:/usr/bin:/bin", fake_bin.display()))
             .env("SHELL", "/bin/sh")
-            .env_remove("ZDOTDIR")
+            .env_remove("ZDOTDIR");
+        #[cfg(target_os = "macos")]
+        {
+            let launchctl = fake_bin.join("launchctl");
+            if !launchctl.exists() {
+                std::fs::write(&launchctl, "#!/bin/sh\nexit 0\n").unwrap();
+                std::fs::set_permissions(&launchctl, std::fs::Permissions::from_mode(0o755))
+                    .unwrap();
+            }
+            command.env("SAIAI_TEST_LAUNCHCTL", &launchctl);
+        }
+        command
     }
 }
 
@@ -1160,23 +1177,44 @@ fn uninstall_leaves_mixed_settings_and_says_what_to_check() {
 }
 
 #[cfg(unix)]
-fn start_mock_agy_gateway(
-    device_id: &'static str,
-) -> (
-    String,
-    std::sync::mpsc::Receiver<String>,
-    std::sync::Arc<std::sync::atomic::AtomicBool>,
-    std::thread::JoinHandle<()>,
-) {
+struct MockGateway {
+    url: String,
+    addr: std::net::SocketAddr,
+    receiver: std::sync::mpsc::Receiver<String>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+    workers: std::sync::Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>,
+}
+
+#[cfg(unix)]
+impl Drop for MockGateway {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = std::net::TcpStream::connect_timeout(&self.addr, Duration::from_millis(200));
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+        if let Ok(mut workers) = self.workers.lock() {
+            for worker in workers.drain(..) {
+                let _ = worker.join();
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn start_mock_agy_gateway(device_id: &'static str) -> MockGateway {
     use std::io::{Read, Write};
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, atomic::AtomicBool, atomic::Ordering};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let gateway = format!("http://{}", listener.local_addr().unwrap());
+    let addr = listener.local_addr().unwrap();
+    let url = format!("http://{addr}");
     let (sender, receiver) = std::sync::mpsc::channel::<String>();
     listener.set_nonblocking(true).unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     let stop_gateway = Arc::clone(&stop);
+    let workers = Arc::new(Mutex::new(Vec::new()));
+    let workers_accept = Arc::clone(&workers);
     let handle = std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(120);
         while Instant::now() < deadline && !stop_gateway.load(Ordering::SeqCst) {
@@ -1188,10 +1226,14 @@ fn start_mock_agy_gateway(
                 }
                 Err(_) => continue,
             };
+            if stop_gateway.load(Ordering::SeqCst) {
+                break;
+            }
             let _ = stream.set_nonblocking(false);
             let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
             let sender = sender.clone();
-            std::thread::spawn(move || {
+            let worker = std::thread::spawn(move || {
                 let mut request = Vec::new();
                 let mut buffer = [0_u8; 4096];
                 while let Ok(read) = stream.read(&mut buffer) {
@@ -1242,9 +1284,19 @@ fn start_mock_agy_gateway(
                 );
                 let _ = sender.send(text);
             });
+            if let Ok(mut list) = workers_accept.lock() {
+                list.push(worker);
+            }
         }
     });
-    (gateway, receiver, stop, handle)
+    MockGateway {
+        url,
+        addr,
+        receiver,
+        stop,
+        handle: Some(handle),
+        workers,
+    }
 }
 
 #[cfg(unix)]
@@ -1292,14 +1344,14 @@ fn verify_client_proof_header(
 fn antigravity_gateway_standalone_signs_requests_doctor_and_refuses_broker_login() {
     use std::io::{Read, Write};
     use std::sync::Arc;
-    use std::sync::atomic::Ordering;
 
     const DEVICE_ID: &str = "cd_AAAAAAAAAAAAAAAAAAAAAA";
     const AGY_KEY: &str = "TEST_ONLY_CONTRACT_AGY";
     const TARGET: &str = "/antigravity/v1internal:streamGenerateContent?alt=sse";
 
     let sandbox = Sandbox::new();
-    let (gateway, receiver, stop, gateway_thread) = start_mock_agy_gateway(DEVICE_ID);
+    let mock_gateway = start_mock_agy_gateway(DEVICE_ID);
+    let gateway = mock_gateway.url.clone();
 
     sandbox.run(sandbox.with_fake_agy(&mut sandbox.command(&[
         "init-antigravity",
@@ -1348,35 +1400,55 @@ fn antigravity_gateway_standalone_signs_requests_doctor_and_refuses_broker_login
         "{status_out}"
     );
 
-    // Negative gates: Broker mode and --environment selectors are refused.
-    for args in [
-        vec!["agy", "login"],
-        vec![
-            "--environment",
-            "claude",
+    // Negative gates: Broker mode and --environment selectors are refused with
+    // their exact diagnostics (never passing on an unrelated failure).
+    let (st, out) =
+        sandbox.run_capture(sandbox.with_fake_agy(&mut sandbox.command(&["agy", "login"])));
+    assert!(!st.success(), "expected Broker login refusal:\n{out}");
+    assert!(
+        out.contains("Antigravity Broker `login` is not available in this build; run `saiai init-antigravity --base-url <url>` to configure Gateway mode"),
+        "{out}"
+    );
+    for (args, expected_name) in [
+        (
+            vec![
+                "--environment",
+                "claude",
+                "init-antigravity",
+                "--base-url",
+                &gateway,
+                "--api-key",
+                AGY_KEY,
+            ],
             "init-antigravity",
-            "--base-url",
-            &gateway,
-            "--api-key",
-            AGY_KEY,
-        ],
-        vec![
-            "--environment",
-            "default",
+        ),
+        (
+            vec![
+                "--environment",
+                "default",
+                "init-antigravity",
+                "--base-url",
+                &gateway,
+                "--api-key",
+                AGY_KEY,
+            ],
             "init-antigravity",
-            "--base-url",
-            &gateway,
-            "--api-key",
-            AGY_KEY,
-        ],
-        vec!["--environment", "default", "agy", "status"],
-        vec!["--environment", "default", "doctor", "antigravity"],
+        ),
+        (vec!["--environment", "default", "agy", "status"], "agy"),
+        (
+            vec!["--environment", "default", "doctor", "antigravity"],
+            "doctor antigravity",
+        ),
     ] {
         let (st, out) = sandbox.run_capture(sandbox.with_fake_agy(&mut sandbox.command(&args)));
         assert!(
             !st.success(),
             "expected refusal for {args:?}, got success:\n{out}"
         );
+        let expected_msg = format!(
+            "`saiai {expected_name}` uses the default environment of the program root; remove the environment selector (set SAIAI_HOME to choose another root)"
+        );
+        assert!(out.contains(&expected_msg), "{args:?}: {out}");
     }
 
     let ca = std::fs::read(config["ca_cert_path"].as_str().unwrap()).unwrap();
@@ -1412,7 +1484,9 @@ fn antigravity_gateway_standalone_signs_requests_doctor_and_refuses_broker_login
     let mut enrolled_public_key = None;
     let enroll_deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < enroll_deadline && enrolled_public_key.is_none() {
-        if let Ok(req) = receiver.recv_timeout(Duration::from_millis(500))
+        if let Ok(req) = mock_gateway
+            .receiver
+            .recv_timeout(Duration::from_millis(500))
             && req.starts_with("POST /api/v1/client/devices/enroll ")
             && header_value(&req, "authorization") == Some(&format!("Bearer {AGY_KEY}")[..])
         {
@@ -1439,9 +1513,12 @@ fn antigravity_gateway_standalone_signs_requests_doctor_and_refuses_broker_login
             .with_root_certificates(roots)
             .with_no_client_auth(),
     );
+    let agy_addr: std::net::SocketAddr = agy_listen.parse().unwrap();
     let send_agy = || -> Option<String> {
-        let mut tcp = std::net::TcpStream::connect(&agy_listen).ok()?;
+        let mut tcp =
+            std::net::TcpStream::connect_timeout(&agy_addr, Duration::from_secs(5)).ok()?;
         tcp.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
+        tcp.set_write_timeout(Some(Duration::from_secs(10))).ok()?;
         tcp.write_all(
             b"CONNECT daily-cloudcode-pa.googleapis.com:443 HTTP/1.1\r\nHost: daily-cloudcode-pa.googleapis.com:443\r\n\r\n",
         )
@@ -1474,7 +1551,11 @@ fn antigravity_gateway_standalone_signs_requests_doctor_and_refuses_broker_login
         if let Some(resp) = send_agy() {
             last_response = resp;
         }
-        while let Ok(req) = receiver.recv_timeout(Duration::from_millis(500)) {
+        while Instant::now() < req_deadline
+            && let Ok(req) = mock_gateway
+                .receiver
+                .recv_timeout(Duration::from_millis(500))
+        {
             if req.starts_with(&format!("POST {TARGET} HTTP/1.1\r\n"))
                 && header_value(&req, "x-saiai-client-proof").is_some()
             {
@@ -1524,13 +1605,9 @@ fn antigravity_gateway_standalone_signs_requests_doctor_and_refuses_broker_login
     );
     assert!(doctor_out.contains("Antigravity"), "{doctor_out}");
 
-    // Stop and reap proxy before uninstall checks.
-    let _ = proxy.0.kill();
-    let _ = proxy.0.wait();
+    // Stop and reap proxy and mock Gateway before uninstall checks.
     drop(proxy);
-    stop.store(true, Ordering::SeqCst);
-    drop(receiver);
-    let _ = gateway_thread.join();
+    drop(mock_gateway);
 
     let dry_run = sandbox.run(sandbox.with_fake_agy(&mut sandbox.command(&[
         "uninstall",
@@ -1538,29 +1615,45 @@ fn antigravity_gateway_standalone_signs_requests_doctor_and_refuses_broker_login
         "--yes",
     ])));
     assert!(dry_run.contains("SAIAI uninstall plan"), "{dry_run}");
+    assert!(
+        dry_run.contains(&format!(
+            "remove {} (agy's sign-in through SAIAI)",
+            unified_path.display()
+        )),
+        "{dry_run}"
+    );
+    assert!(
+        dry_run.contains(&format!("remove {}", session_path.display())),
+        "{dry_run}"
+    );
     assert!(dry_run.contains("shims/agy"), "{dry_run}");
+    assert!(dry_run.contains("SAIAI data"), "{dry_run}");
     assert!(unified_path.exists());
     assert!(session_path.exists());
     assert!(root.join("shims/agy").exists());
 
-    sandbox.run(sandbox.with_fake_agy(&mut sandbox.command(&["uninstall", "--yes"])));
-    assert!(!unified_path.exists());
-    assert!(!session_path.exists());
-    assert!(!root.join("shims/agy").exists());
-    assert!(!root.exists());
+    // On macOS release builds `SAIAI_TEST_LAUNCHCTL` is compiled out, so skip
+    // live `uninstall --yes` there to avoid ever touching the host launchd domain.
+    #[cfg(any(not(target_os = "macos"), debug_assertions))]
+    {
+        sandbox.run(sandbox.with_fake_agy(&mut sandbox.command(&["uninstall", "--yes"])));
+        assert!(!unified_path.exists());
+        assert!(!session_path.exists());
+        assert!(!root.join("shims/agy").exists());
+        assert!(!root.exists());
+    }
 }
 
 #[cfg(unix)]
 #[test]
 fn antigravity_gateway_mixed_routes_and_uninstall_preserves_native_google_login() {
-    use std::sync::atomic::Ordering;
-
     const DEVICE_ID: &str = "cd_BBBBBBBBBBBBBBBBBBBBBB";
     const CLAUDE_KEY: &str = "TEST_ONLY_MIXED_CLAUDE";
     const AGY_KEY: &str = "TEST_ONLY_MIXED_AGY";
 
     let sandbox = Sandbox::new();
-    let (gateway, receiver, stop, gateway_thread) = start_mock_agy_gateway(DEVICE_ID);
+    let mock_gateway = start_mock_agy_gateway(DEVICE_ID);
+    let gateway = mock_gateway.url.clone();
 
     sandbox.run(sandbox.with_fake_agy(&mut sandbox.command(&[
         "init",
@@ -1580,7 +1673,7 @@ fn antigravity_gateway_mixed_routes_and_uninstall_preserves_native_google_login(
     let root = sandbox.home.join(".saiai");
     let log = sandbox.home.with_file_name("mixed-agy-proxy.log");
     let file = std::fs::File::create(&log).unwrap();
-    let mut proxy = KillOnDrop(
+    let proxy = KillOnDrop(
         sandbox
             .with_fake_agy(&mut sandbox.command(&[]))
             .env("SAIAI_UPSTREAM_PROXY", "direct")
@@ -1593,19 +1686,17 @@ fn antigravity_gateway_mixed_routes_and_uninstall_preserves_native_google_login(
     let mut enrolled = std::collections::HashSet::new();
     let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline && enrolled.len() < 2 {
-        if let Ok(req) = receiver.recv_timeout(Duration::from_millis(500))
+        if let Ok(req) = mock_gateway
+            .receiver
+            .recv_timeout(Duration::from_millis(500))
             && req.starts_with("POST /api/v1/client/devices/enroll ")
             && let Some(auth) = header_value(&req, "authorization")
         {
             enrolled.insert(auth.to_string());
         }
     }
-    let _ = proxy.0.kill();
-    let _ = proxy.0.wait();
     drop(proxy);
-    stop.store(true, Ordering::SeqCst);
-    drop(receiver);
-    let _ = gateway_thread.join();
+    drop(mock_gateway);
 
     assert_eq!(
         enrolled,
@@ -1621,6 +1712,7 @@ fn antigravity_gateway_mixed_routes_and_uninstall_preserves_native_google_login(
     let unified_path = sandbox
         .home
         .join(".gemini/antigravity-cli/antigravity-oauth-token-unified");
+    #[cfg(any(not(target_os = "macos"), debug_assertions))]
     let session_path = sandbox
         .home
         .join(".gemini/antigravity-cli/antigravity-oauth-token-unified-session");
@@ -1633,15 +1725,24 @@ fn antigravity_gateway_mixed_routes_and_uninstall_preserves_native_google_login(
         "--yes",
     ])));
     assert!(dry_run.contains("SAIAI uninstall plan"), "{dry_run}");
+    assert!(
+        dry_run.contains("not this SAIAI home's sign-in"),
+        "{dry_run}"
+    );
 
-    sandbox.run(sandbox.with_fake_agy(&mut sandbox.command(&["uninstall", "--yes"])));
-    // Uninstall removes `-session` only after removing SAIAI's own placeholder
-    // token (`RemoveFileAfter`); a native Google login and its sibling
-    // session marker are preserved together.
-    assert_eq!(std::fs::read(&unified_path).unwrap(), native_bytes);
-    assert!(session_path.exists());
-    assert!(!root.join("shims/agy").exists());
-    assert!(!root.join("agy-gateway.json").exists());
-    assert!(!root.join("agy-listener.json").exists());
-    assert!(!root.exists());
+    // On macOS release builds `SAIAI_TEST_LAUNCHCTL` is compiled out, so skip
+    // live `uninstall --yes` there to avoid ever touching the host launchd domain.
+    #[cfg(any(not(target_os = "macos"), debug_assertions))]
+    {
+        sandbox.run(sandbox.with_fake_agy(&mut sandbox.command(&["uninstall", "--yes"])));
+        // Uninstall removes `-session` only after removing SAIAI's own placeholder
+        // token (`RemoveFileAfter`); a native Google login and its sibling
+        // session marker are preserved together.
+        assert_eq!(std::fs::read(&unified_path).unwrap(), native_bytes);
+        assert!(session_path.exists());
+        assert!(!root.join("shims/agy").exists());
+        assert!(!root.join("agy-gateway.json").exists());
+        assert!(!root.join("agy-listener.json").exists());
+        assert!(!root.exists());
+    }
 }

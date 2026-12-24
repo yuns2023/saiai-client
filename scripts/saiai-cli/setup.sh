@@ -412,7 +412,8 @@ if [ "${1:-}" = "uninstall" ]; then
   exit 2
 fi
 first_lower="$(printf '%s' "${1:-}" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
-if [ "${first_lower}" = "init-antigravity" ] && [ "${1:-}" != "init-antigravity" ]; then
+if { [ "${first_lower}" = "init-antigravity" ] && [ "${1:-}" != "init-antigravity" ]; } ||
+  { [ "${first_lower}" = "init-codex" ] && [ "${1:-}" != "init-codex" ]; }; then
   usage
   exit 2
 fi
