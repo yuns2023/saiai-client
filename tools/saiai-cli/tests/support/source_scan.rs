@@ -265,10 +265,14 @@ pub(crate) fn remove_rust_test_items(text: &str) -> String {
 /// signature. Callers accept a needle found in any variant.
 pub(crate) fn function_texts<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
     let mask = literal_mask(text);
-    let signature = format!("fn {name}(");
+    let prefix = format!("fn {name}");
     let mut found = Vec::new();
-    for (start, _) in text.match_indices(&signature) {
+    for (start, _) in text.match_indices(&prefix) {
         if mask[start] {
+            continue;
+        }
+        let next = text.as_bytes().get(start + prefix.len());
+        if !matches!(next, Some(b'(' | b'<')) {
             continue;
         }
         let mut depth = 0_usize;

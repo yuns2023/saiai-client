@@ -641,6 +641,24 @@ def verify_manifest_and_wrappers() -> None:
         and 'set "SAIAI_BINARY_UPDATED=1"' in command,
         "CMD wrapper does not tell native setup whether it replaced the binary",
     )
+    require(
+        'init-antigravity' in shell
+        and '!= "init-antigravity"' in shell
+        and '"${product}" = antigravity' in shell,
+        "Unix wrapper does not support init-antigravity with mixed-case guard",
+    )
+    require(
+        'init-antigravity' in powershell
+        and '$remaining[0] -cne "init-antigravity"' in powershell
+        and '[ValidateSet("claude", "codex", "antigravity")]' in powershell,
+        "PowerShell wrapper does not support init-antigravity with mixed-case guard",
+    )
+    require(
+        'init-antigravity' in command
+        and 'if /I "%~1"=="init-antigravity" if not "%~1"=="init-antigravity" goto usage' in command
+        and 'set "PRODUCT=antigravity"' in command,
+        "CMD wrapper does not support init-antigravity with mixed-case guard",
+    )
     windows_release = text("scripts/saiai-cli/test-windows-release.ps1")
     require(
         "Running-client upgrade did not install the release binary" in windows_release,

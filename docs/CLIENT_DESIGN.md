@@ -1134,6 +1134,39 @@ AITP 是公开内核（`tools/saiai-cli/kernel/`）自带的通用发行版：
     标准句柄的继承标志（`windows_background.rs` `keep_std_handles_from_children`）；worker
     的标准输入/输出/错误显式为 null 或服务日志。调用方传入的其他可继承句柄无法排除。
 
+**内核 0.4 与 SAIAI（Antigravity Gateway 模式）**（子模块钉在 AITP `67bf50753c3b546f3a2b1195934d410fc4bde55b` = v0.4.0 + #67/#68/#69）：
+
+- 产品策略不变：SAIAI 保持 `Cli::Single`、`ServiceTopology::PerEnvironment`、
+  `PrivateFiles::Compatible`、`ClaudeRouting::Preserve` 与 `SaiaiGateway`（不启用 AITP `ui`、
+  `provider_profiles`、`ServiceTopology::Single` 或 Antigravity Broker 模式）。
+- 存储与运行布局：
+  - 独立 Antigravity 模式下，默认环境 `~/.saiai/config.json` 仍保持 `version: 2`，
+    `base_url` 与 `api_key` 为空；Antigravity Gateway 配置存储在 `~/.saiai/agy-gateway.json`，
+    模式与世代标记在 `~/.saiai/agy-listener.json`，独立 loopback 监听地址在
+    `~/.saiai/agy-endpoint.json`，shim 位于 `~/.saiai/shims/agy`（Windows 为 `agy.exe` +
+    `agy-shim.json`）。
+  - 外部 Antigravity 凭据文件 `~/.gemini/antigravity-cli/antigravity-oauth-token-unified`
+    （及同目录 `-session` 标记）由官方 `agy`、AITP 与 SAIAI **全局共享**：不同的
+    `SAIAI_HOME`/`AITP_HOME` 不能同时维护两套独立的外部登录；`--replace` 会显式覆盖已有的
+    原生 Google 登录或其他安装的占位符。
+  - 专用 Antigravity 监听器拦截 `daily-cloudcode-pa.googleapis.com:443`，将
+    `/v1internal:*` 重写为 `/antigravity/v1internal:*`，替换出站 `Authorization` 为
+    Antigravity Gateway Key，并由 `SaiaiGateway` 按重写后的目标路径与 Key 后台注册并签发
+    `x-saiai-client-proof`（同时剥离客户端伪造的同名请求头）。
+- CLI 与包装脚本边界：
+  - 支持 `init-antigravity`、`agy`、`agy status`、`agy logout`（仅停用 Antigravity Gateway
+    模式；按独立/混合模式停止或重载服务）、`doctor antigravity`、`uninstall`（移除全部
+    SAIAI 环境及 SAIAI 自有的 Antigravity 占位符与 shim，保留原生 Google 登录），以及
+    `setup.sh`、`setup.ps1`、`setup.cmd` 对严格小写 `init-antigravity` 的包装支持（混写大小写
+    在下载、停止服务或调用原生二进制之前直接拒绝且不回显参数）。
+  - `Cli::Single` 不启用 Broker 模式，`agy login` 被直接拒绝；`init-antigravity`、`agy`、
+    `doctor antigravity` 拒绝所有 `--environment` 选择器（含 `--environment default`）。
+  - 独立 Antigravity 模式下 `saiai update` 从活动的 `agy-gateway.json` 解析
+    `UpdateSource::GatewayChannel` 源站；若配置缺失或无效则明确报错退出，绝不拼接相对路径
+    `/saiai-cli/manifest.json`。
+  - Windows 在 `PrivateFiles::Compatible` 下执行 Antigravity 初始化与登出仍需 Windows 10
+    1709+（build 16299+）。
+
 实施顺序：
 
 | 阶段 | 内容 |

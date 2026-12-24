@@ -38,6 +38,29 @@ exit /b 0
     $env:SAIAI_HOME = Join-Path $temporary 'separate-root'
     Stop-SaiaiForReplacement -Path $legacy -Product codex
     if (Test-Path $env:SAIAI_WRAPPER_CALLS) { throw 'custom root setup stopped the legacy shared proxy' }
+
+    # Antigravity Stop-SaiaiForReplacement routing (modern -> default; legacy ignores CLAUDE_CONFIG_DIR/CODEX_HOME and honors SAIAI_HOME).
+    $env:SAIAI_HOME = Join-Path $env:USERPROFILE '.saiai'
+    $env:CODEX_HOME = Join-Path $temporary 'codex-project'
+    $env:CLAUDE_CONFIG_DIR = Join-Path $temporary 'claude-project'
+    Stop-SaiaiForReplacement -Path $modern -Product antigravity
+    if ([IO.File]::ReadAllText($env:SAIAI_WRAPPER_CALLS).Trim() -cne '--environment default stop') { throw 'modern antigravity wrapper did not stop default environment' }
+    Remove-Item $env:SAIAI_WRAPPER_CALLS
+    Stop-SaiaiForReplacement -Path $legacy -Product antigravity
+    if ([IO.File]::ReadAllText($env:SAIAI_WRAPPER_CALLS).Trim() -cne 'stop') { throw 'legacy antigravity wrapper with default SAIAI_HOME did not stop' }
+    Remove-Item $env:SAIAI_WRAPPER_CALLS
+    $env:SAIAI_HOME = $null
+    Stop-SaiaiForReplacement -Path $legacy -Product antigravity
+    if ([IO.File]::ReadAllText($env:SAIAI_WRAPPER_CALLS).Trim() -cne 'stop') { throw 'legacy antigravity wrapper with unset SAIAI_HOME did not stop' }
+    Remove-Item $env:SAIAI_WRAPPER_CALLS
+    $env:SAIAI_HOME = Join-Path $temporary 'separate-root'
+    Stop-SaiaiForReplacement -Path $legacy -Product antigravity
+    if (Test-Path $env:SAIAI_WRAPPER_CALLS) { throw 'legacy antigravity wrapper with custom SAIAI_HOME stopped legacy proxy' }
+    $emptyHomeRejected = $false
+    $env:SAIAI_HOME = '   '
+    try { Stop-SaiaiForReplacement -Path $legacy -Product antigravity } catch { $emptyHomeRejected = $_.Exception.Message.Contains('SAIAI_HOME is empty') }
+    if (-not $emptyHomeRejected) { throw 'legacy antigravity wrapper did not reject whitespace SAIAI_HOME' }
+    $env:SAIAI_HOME = Join-Path $env:USERPROFILE '.saiai'
     Write-Host 'Windows wrapper environment routing passed; no real service or network operations'
 
     # Short and --verbose setup output, in child processes whose console
@@ -99,6 +122,14 @@ $Body
     if ($failedStop.ExitCode -eq 0 -or -not $failedStop.Output.Contains('STOP_INFO_LINE') -or -not $failedStop.Error.Contains('could not be stopped before update (exit 5)')) {
         throw "failed quiet stop hid its output: $($failedStop.Output) $($failedStop.Error)"
     }
+    $agyQuietStop = Invoke-WrapperChild "Stop-SaiaiForReplacement -Path '$escapedStopping' -Product antigravity -Quiet" @{ SAIAI_TEST_STOP_EXIT = '0' }
+    if ($agyQuietStop.ExitCode -ne 0 -or $agyQuietStop.Output.Contains('STOP_INFO_LINE') -or $agyQuietStop.Output.Contains('Stopping')) { throw "quiet antigravity stop printed its output: $($agyQuietStop.Output)" }
+    $agyLoudStop = Invoke-WrapperChild "Stop-SaiaiForReplacement -Path '$escapedStopping' -Product antigravity" @{ SAIAI_TEST_STOP_EXIT = '0' }
+    if (-not $agyLoudStop.Output.Contains('STOP_INFO_LINE') -or -not $agyLoudStop.Output.Contains('Stopping only the selected SAIAI environment')) { throw "loud antigravity stop output differs: $($agyLoudStop.Output)" }
+    $agyFailedStop = Invoke-WrapperChild "Stop-SaiaiForReplacement -Path '$escapedStopping' -Product antigravity -Quiet" @{ SAIAI_TEST_STOP_EXIT = '6' }
+    if ($agyFailedStop.ExitCode -eq 0 -or -not $agyFailedStop.Output.Contains('STOP_INFO_LINE') -or -not $agyFailedStop.Error.Contains('could not be stopped before update (exit 6)')) {
+        throw "failed quiet antigravity stop hid its output: $($agyFailedStop.Output) $($agyFailedStop.Error)"
+    }
 
     # A local release: manifest and a stand-in asset (never run).
     $bundle = Join-Path $temporary 'bundle'
@@ -150,6 +181,59 @@ $Body
         'Next: run saiai codex',
         'Check: saiai doctor codex    Remove: saiai uninstall'
     ) 'unexpected default Codex setup output'
+
+    # Antigravity Gateway mode: exact argv (zero empty entries), summary, verbose forms, skip-start, standalone -NewTerminal, bare and mixed-case refusals.
+    $agy = Invoke-WrapperChild "exit (Invoke-Saiai init-antigravity 'https://gateway.example.test' 'TEST_ONLY_AGY_KEY' --replace)" $setupEnvironment
+    if ($agy.ExitCode -ne 0) { throw "default Antigravity setup failed: $($agy.Output) $($agy.Error)" }
+    $rawAgyArgs = @([IO.File]::ReadAllLines($calls))
+    Assert-Lines $rawAgyArgs @('init-antigravity', '--brief', 'https://gateway.example.test', 'TEST_ONLY_AGY_KEY', '--replace') 'default Antigravity setup arguments differ'
+    Assert-Lines (Get-Lines $agy.Output) @(
+        'NATIVE_INFO_LINE',
+        'Done: Antigravity now goes through the SAIAI local proxy.',
+        'Next: run agy (in a new terminal) or saiai agy',
+        'Check: saiai doctor antigravity    Disable: saiai agy logout    Remove all: saiai uninstall'
+    ) 'unexpected default Antigravity setup output'
+    if ($agy.Error -or $agy.Output.Contains('TEST_ONLY_AGY_KEY')) { throw "default Antigravity setup leaked error or key: $($agy.Error)" }
+
+    foreach ($form in @("Invoke-Saiai init-antigravity 'https://gateway.example.test' 'TEST_ONLY_AGY_KEY' --verbose", "Invoke-Saiai -Verbose init-antigravity 'https://gateway.example.test' 'TEST_ONLY_AGY_KEY'")) {
+        $agyVerbose = Invoke-WrapperChild "exit ($form)" $setupEnvironment
+        if ($agyVerbose.ExitCode -ne 0) { throw "$form failed: $($agyVerbose.Output) $($agyVerbose.Error)" }
+        $rawVerboseArgs = @([IO.File]::ReadAllLines($calls))
+        Assert-Lines $rawVerboseArgs @('init-antigravity', 'https://gateway.example.test', 'TEST_ONLY_AGY_KEY') "$form arguments differ or contain empty element"
+        if ($agyVerbose.Output.Contains('Done:')) { throw "$form printed short summary" }
+    }
+    $agyEnvVerbose = $setupEnvironment.Clone()
+    $agyEnvVerbose.SAIAI_SETUP_VERBOSE = '1'
+    $agyByEnv = Invoke-WrapperChild "exit (Invoke-Saiai init-antigravity 'https://gateway.example.test' 'TEST_ONLY_AGY_KEY')" $agyEnvVerbose
+    if ($agyByEnv.ExitCode -ne 0) { throw "SAIAI_SETUP_VERBOSE=1 Antigravity setup failed: $($agyByEnv.Output) $($agyByEnv.Error)" }
+    Assert-Lines @([IO.File]::ReadAllLines($calls)) @('init-antigravity', 'https://gateway.example.test', 'TEST_ONLY_AGY_KEY') 'SAIAI_SETUP_VERBOSE=1 Antigravity arguments differ'
+    if (-not $agyByEnv.Output.Contains('Checking SAIAI client release metadata...') -or $agyByEnv.Output.Contains('Done:')) { throw "SAIAI_SETUP_VERBOSE=1 Antigravity output differs" }
+
+    $agyNotStarted = $setupEnvironment.Clone()
+    $agyNotStarted.SAIAI_SKIP_START = '1'
+    $agySkipped = Invoke-WrapperChild "exit (Invoke-Saiai init-antigravity 'https://gateway.example.test' 'TEST_ONLY_AGY_KEY')" $agyNotStarted
+    Assert-Lines (Get-Lines $agySkipped.Output) @(
+        'NATIVE_INFO_LINE',
+        'Done: Antigravity is set up for the SAIAI local proxy; setup did not start it.',
+        'Next: saiai --environment default start, then run agy (in a new terminal) or saiai agy',
+        'Check: saiai doctor antigravity    Disable: saiai agy logout    Remove all: saiai uninstall'
+    ) 'unexpected SAIAI_SKIP_START=1 Antigravity output'
+    $agyStandalone = Invoke-WrapperChild "function Add-SaiaiPath { param([string]`$Directory) `$env:Path = `"`$Directory;`$env:Path`"; `$script:SaiaiPathAdded = `$true }`r`n`$script:SaiaiStandalone = `$true`r`nexit (Invoke-Saiai init-antigravity 'https://gateway.example.test' 'TEST_ONLY_AGY_KEY')" $agyNotStarted
+    Assert-Lines (Get-Lines $agyStandalone.Output) @(
+        'NATIVE_INFO_LINE',
+        'Done: Antigravity is set up for the SAIAI local proxy; setup did not start it.',
+        'Next: saiai --environment default start, then run agy or saiai agy  (in a new terminal)',
+        'Check: saiai doctor antigravity    Disable: saiai agy logout    Remove all: saiai uninstall  (in a new terminal)'
+    ) 'unexpected standalone Antigravity output'
+    if (Test-Path $calls) { Remove-Item $calls }
+    $agyBare = Invoke-WrapperChild "exit (Invoke-Saiai init-antigravity)" $setupEnvironment
+    if ($agyBare.ExitCode -eq 0 -or -not $agyBare.Error.Contains('Usage: Invoke-Saiai') -or (Test-Path $calls)) { throw "bare init-antigravity was not refused: $($agyBare.ExitCode) $($agyBare.Error)" }
+    foreach ($mixed in @('Init-Antigravity', 'INIT-ANTIGRAVITY')) {
+        $canary = "TEST_ONLY_CANARY_$mixed"
+        $agyMixed = Invoke-WrapperChild "exit (Invoke-Saiai $mixed 'https://gateway.example.test' '$canary')" $setupEnvironment
+        if ($agyMixed.ExitCode -eq 0 -or -not $agyMixed.Error.Contains('Usage: Invoke-Saiai') -or (Test-Path $calls)) { throw "mixed-case $mixed was not refused: $($agyMixed.ExitCode) $($agyMixed.Error)" }
+        if ($agyMixed.Output.Contains($canary) -or $agyMixed.Error.Contains($canary)) { throw "mixed-case $mixed leaked canary secret" }
+    }
 
     $notStarted = $setupEnvironment.Clone()
     $notStarted.SAIAI_SKIP_START = '1'

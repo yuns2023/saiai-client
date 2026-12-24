@@ -280,6 +280,113 @@ grep -Fxq "Next: run ${install_dir}/saiai codex" "${output}"
 test "$(grep -Fc '/manifest.json' "${curl_log}")" -eq "$((manifest_before + 2))"
 test "$(grep -Fc '/saiai-linux-x86_64' "${curl_log}")" -eq 1
 
+# Antigravity Gateway mode: exact lowercase subcommand, --brief after subcommand,
+# no secret leakage, no saved-config reuse, and mixed-case guard before curl/binary.
+manifest_before="$(grep -Fc '/manifest.json' "${curl_log}")"
+agy_key="TEST_ONLY_AGY_KEY_WITH_'_AND_SPACE"
+run_setup init-antigravity "https://gateway.example.test" "${agy_key}" --replace
+mapfile -t agy_invocation <"${invoked}"
+test "${agy_invocation[0]}" = "UPDATED=0"
+test "${agy_invocation[1]}" = "CALL"
+test "${agy_invocation[2]}" = "init-antigravity"
+test "${agy_invocation[3]}" = "--brief"
+test "${agy_invocation[4]}" = "https://gateway.example.test"
+test "${agy_invocation[5]}" = "${agy_key}"
+test "${agy_invocation[6]}" = "--replace"
+test "${#agy_invocation[@]}" -eq 7
+if grep -Fq "${agy_key}" "${output}"; then
+  echo "wrapper printed the Antigravity API key" >&2
+  exit 1
+fi
+expected_output="$(printf '%s\n' \
+  "Add ${install_dir} to PATH when you want to run saiai directly." \
+  "TEST_WARNING_LINE" \
+  "Done: Antigravity now goes through the SAIAI local proxy." \
+  "Next: run agy (in a new terminal) or ${install_dir}/saiai agy" \
+  "Check: ${install_dir}/saiai doctor antigravity    Disable: ${install_dir}/saiai agy logout    Remove all: ${install_dir}/saiai uninstall")"
+if [ "$(cat "${output}")" != "${expected_output}" ]; then
+  echo "unexpected default Antigravity setup output:" >&2
+  cat "${output}" >&2
+  exit 1
+fi
+
+run_setup init-antigravity "https://gateway.example.test" "${agy_key}" --verbose
+mapfile -t agy_verbose_invocation <"${invoked}"
+test "${agy_verbose_invocation[2]}" = "init-antigravity"
+test "${agy_verbose_invocation[3]}" = "https://gateway.example.test"
+test "${agy_verbose_invocation[4]}" = "${agy_key}"
+test "${#agy_verbose_invocation[@]}" -eq 5
+grep -Fxq 'TEST_INFO_LINE configured' "${output}"
+if grep -Fq 'Done:' "${output}"; then
+  echo "--verbose Antigravity setup printed the short summary" >&2
+  exit 1
+fi
+
+SAIAI_SETUP_VERBOSE=1 run_setup init-antigravity "https://gateway.example.test" "${agy_key}"
+mapfile -t agy_env_verbose <"${invoked}"
+test "${agy_env_verbose[2]}" = "init-antigravity"
+test "${agy_env_verbose[3]}" = "https://gateway.example.test"
+grep -Fxq 'Checking SAIAI client release metadata...' "${output}"
+
+SAIAI_SKIP_START=1 SAIAI_TEST_PATH="${install_dir}:${fake_bin}:${PATH}" \
+  run_setup init-antigravity "https://gateway.example.test" "${agy_key}"
+expected_output="$(printf '%s\n' \
+  "TEST_WARNING_LINE" \
+  "Done: Antigravity is set up for the SAIAI local proxy; setup did not start it." \
+  "Next: saiai --environment default start, then run agy (in a new terminal) or saiai agy" \
+  "Check: saiai doctor antigravity    Disable: saiai agy logout    Remove all: saiai uninstall")"
+if [ "$(cat "${output}")" != "${expected_output}" ]; then
+  echo "unexpected SAIAI_SKIP_START=1 Antigravity setup output:" >&2
+  cat "${output}" >&2
+  exit 1
+fi
+
+# Named/equals forms and swapped order for init-antigravity.
+run_setup init-antigravity --api-key="${agy_key}" --base-url "https://gateway.example.test"
+mapfile -t agy_named <"${invoked}"
+test "${agy_named[*]:2}" = "init-antigravity --brief --api-key=${agy_key} --base-url https://gateway.example.test"
+run_setup init-antigravity --base-url="https://gateway.example.test" --api-key "${agy_key}"
+mapfile -t agy_named <"${invoked}"
+test "${agy_named[*]:2}" = "init-antigravity --brief --base-url=https://gateway.example.test --api-key ${agy_key}"
+
+# Dangling --api-key and --base-url stay errors for init-antigravity.
+for opt in --api-key --base-url; do
+  set +e; run_setup init-antigravity "https://gateway.example.test" "${opt}"; dangling_status=$?; set -e
+  test "${dangling_status}" -eq 1
+  grep -Fxq "Error: Missing value for ${opt}" "${output}"
+  if grep -Fq 'Done:' "${output}"; then
+    echo "init-antigravity with dangling ${opt} printed Done:" >&2
+    exit 1
+  fi
+done
+test "$(grep -Fc '/manifest.json' "${curl_log}")" -eq "$((manifest_before + 8))"
+test "$(grep -Fc '/saiai-linux-x86_64' "${curl_log}")" -eq 1
+
+# Bare init-antigravity never reuses saved config.json, even when present.
+mkdir -p "${home}/.saiai"
+printf '%s\n' '{"base_url":"https://reuse.example.test","api_key":"TEST_ONLY_NEVER_REUSE_AGY"}' >"${home}/.saiai/config.json"
+curl_before="$(wc -l <"${curl_log}")"
+set +e; run_setup init-antigravity; agy_bare_status=$?; set -e
+test "${agy_bare_status}" -eq 2
+test ! -e "${invoked}"
+test "$(wc -l <"${curl_log}")" -eq "${curl_before}"
+grep -Fq 'Usage:' "${output}"
+
+# Mixed-case init-antigravity is refused immediately before curl/binary without echoing secrets.
+for mixed in Init-Antigravity INIT-ANTIGRAVITY init-Antigravity; do
+  canary="TEST_ONLY_CANARY_MIXED_${mixed}"
+  curl_before="$(wc -l <"${curl_log}")"
+  set +e; run_setup "${mixed}" "https://gateway.example.test" "${canary}"; mixed_status=$?; set -e
+  test "${mixed_status}" -eq 2
+  test ! -e "${invoked}"
+  test "$(wc -l <"${curl_log}")" -eq "${curl_before}"
+  grep -Fq 'Usage:' "${output}"
+  if grep -Fq "${canary}" "${output}"; then
+    echo "mixed-case ${mixed} leaked secret canary in output" >&2
+    exit 1
+  fi
+done
+
 mkdir -p "${home}/.saiai"
 printf '%s\n' '{"base_url":"https://reuse.example.test","api_key":"TEST_ONLY_REUSED_CODEX_KEY"}' >"${home}/.saiai/config.json"
 manifest_before="$(grep -Fc '/manifest.json' "${curl_log}")"
