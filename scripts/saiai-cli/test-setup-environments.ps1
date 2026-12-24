@@ -316,6 +316,50 @@ exit 0
     $agyAlreadyFirst = Invoke-WrapperChild $agyAlreadyFirstBody $agyShimsEnv
     if ($agyAlreadyFirst.ExitCode -ne 0) { throw "already-first helper check failed: $($agyAlreadyFirst.Output) $($agyAlreadyFirst.Error)" }
 
+    $agyFirstWithDupBody = @"
+`$upperDup = '$escapedShims'.ToUpperInvariant() + '\'
+`$env:Path = '$escapedShims;$escapedOther;' + `$upperDup
+if (-not (Set-SaiaiShimsFirstInSessionPath -Directory '$escapedShims')) { throw 'helper returned false' }
+if (`$env:Path -cne '$escapedShims;$escapedOther') { throw "first-with-duplicate was not deduplicated: `$env:Path" }
+exit 0
+"@
+    $agyFirstWithDup = Invoke-WrapperChild $agyFirstWithDupBody $agyShimsEnv
+    if ($agyFirstWithDup.ExitCode -ne 0) { throw "first-with-duplicate helper check failed: $($agyFirstWithDup.Output) $($agyFirstWithDup.Error)" }
+
+    $agyWhitespaceHomeEnv = $agyDefaultHomeEnv.Clone()
+    $agyWhitespaceHomeEnv.SAIAI_HOME = '   '
+    $agyWhitespacePromoted = Invoke-WrapperChild $agyDefaultPromotedBody $agyWhitespaceHomeEnv
+    if ($agyWhitespacePromoted.ExitCode -ne 0) { throw "whitespace SAIAI_HOME fallback failed: $($agyWhitespacePromoted.Output) $($agyWhitespacePromoted.Error)" }
+    Assert-Lines (Get-Lines $agyWhitespacePromoted.Output) @(
+        'NATIVE_INFO_LINE',
+        'Done: Antigravity now goes through the SAIAI local proxy.',
+        'Next: run agy (or saiai agy)',
+        'Check: saiai doctor antigravity    Disable: saiai agy logout    Remove all: saiai uninstall'
+    ) 'unexpected whitespace SAIAI_HOME promoted Antigravity output'
+
+    $agyInvalidHomeEnv = $setupEnvironment.Clone()
+    $agyInvalidHomeEnv.SAIAI_HOME = 'C:\invalid|path<>'
+    $agyInvalidHomeResult = Invoke-WrapperChild "exit (Invoke-Saiai init-antigravity 'https://gateway.example.test' 'TEST_ONLY_AGY_KEY')" $agyInvalidHomeEnv
+    if ($agyInvalidHomeResult.ExitCode -ne 0) { throw "invalid SAIAI_HOME turned successful init into failure: $($agyInvalidHomeResult.Output) $($agyInvalidHomeResult.Error)" }
+    Assert-Lines (Get-Lines $agyInvalidHomeResult.Output) @(
+        'NATIVE_INFO_LINE',
+        'Done: Antigravity now goes through the SAIAI local proxy.',
+        'Next: run agy (in a new terminal) or saiai agy',
+        'Check: saiai doctor antigravity    Disable: saiai agy logout    Remove all: saiai uninstall'
+    ) 'invalid SAIAI_HOME did not keep new-terminal guidance'
+
+    $agyNoProfileEnv = $setupEnvironment.Clone()
+    $agyNoProfileEnv.SAIAI_HOME = ''
+    $agyNoProfileEnv.USERPROFILE = ''
+    $agyNoProfileResult = Invoke-WrapperChild "exit (Invoke-Saiai init-antigravity 'https://gateway.example.test' 'TEST_ONLY_AGY_KEY')" $agyNoProfileEnv
+    if ($agyNoProfileResult.ExitCode -ne 0) { throw "missing USERPROFILE/SAIAI_HOME turned successful init into failure: $($agyNoProfileResult.Output) $($agyNoProfileResult.Error)" }
+    Assert-Lines (Get-Lines $agyNoProfileResult.Output) @(
+        'NATIVE_INFO_LINE',
+        'Done: Antigravity now goes through the SAIAI local proxy.',
+        'Next: run agy (in a new terminal) or saiai agy',
+        'Check: saiai doctor antigravity    Disable: saiai agy logout    Remove all: saiai uninstall'
+    ) 'missing USERPROFILE/SAIAI_HOME did not keep new-terminal guidance'
+
     $agyShimsSkipEnv = $agyShimsEnv.Clone()
     $agyShimsSkipEnv.SAIAI_SKIP_START = '1'
     $agyShimsSkipped = Invoke-WrapperChild "exit (Invoke-Saiai init-antigravity 'https://gateway.example.test' 'TEST_ONLY_AGY_KEY')" $agyShimsSkipEnv

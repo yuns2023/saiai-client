@@ -190,13 +190,13 @@ function Set-SaiaiShimsFirstInSessionPath {
 
     $rawPath = [string]$env:Path
     $parts = @($rawPath.Split(';') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-    if ($parts.Count -gt 0 -and [string]::Equals($parts[0].TrimEnd('\'), $target, $comparison)) {
-        return $true
-    }
-
     $remaining = @($parts | Where-Object {
         -not [string]::Equals($_.TrimEnd('\'), $target, $comparison)
     })
+    if ($parts.Count -gt 0 -and [string]::Equals($parts[0].TrimEnd('\'), $target, $comparison) -and $remaining.Count -eq ($parts.Count - 1)) {
+        return $true
+    }
+
     $env:Path = (@($target) + $remaining) -join ';'
     return $true
 }
@@ -675,26 +675,21 @@ function Invoke-Saiai {
         }
         $shimsReadyInSession = $false
         if ($product -eq "antigravity" -and $exitCode -eq 0) {
-            $saiaiHomeRaw = [Environment]::GetEnvironmentVariable("SAIAI_HOME", "Process")
-            $shimsDir = $null
-            if (-not [string]::IsNullOrWhiteSpace($saiaiHomeRaw)) {
-                try {
+            try {
+                $saiaiHomeRaw = [Environment]::GetEnvironmentVariable("SAIAI_HOME", "Process")
+                $shimsDir = $null
+                if (-not [string]::IsNullOrWhiteSpace($saiaiHomeRaw)) {
                     $shimsDir = Join-Path ([IO.Path]::GetFullPath($saiaiHomeRaw)) "shims"
                 }
-                catch {
-                    $shimsDir = $null
-                }
-            }
-            elseif (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
-                try {
+                elseif (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
                     $shimsDir = Join-Path ([IO.Path]::GetFullPath($env:USERPROFILE)) ".saiai\shims"
                 }
-                catch {
-                    $shimsDir = $null
+                if (-not [string]::IsNullOrWhiteSpace($shimsDir) -and (Test-Path -LiteralPath $shimsDir -PathType Container)) {
+                    $shimsReadyInSession = [bool](Set-SaiaiShimsFirstInSessionPath -Directory $shimsDir)
                 }
             }
-            if (-not [string]::IsNullOrWhiteSpace($shimsDir) -and (Test-Path -LiteralPath $shimsDir -PathType Container)) {
-                $shimsReadyInSession = [bool](Set-SaiaiShimsFirstInSessionPath -Directory $shimsDir)
+            catch {
+                $shimsReadyInSession = $false
             }
         }
         if ($quiet) {
