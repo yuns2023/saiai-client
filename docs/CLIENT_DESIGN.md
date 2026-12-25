@@ -1134,7 +1134,7 @@ AITP 是公开内核（`tools/saiai-cli/kernel/`）自带的通用发行版：
     标准句柄的继承标志（`windows_background.rs` `keep_std_handles_from_children`）；worker
     的标准输入/输出/错误显式为 null 或服务日志。调用方传入的其他可继承句柄无法排除。
 
-**内核 0.4 与 SAIAI（Antigravity Gateway 模式）**（子模块钉在 AITP `67bf50753c3b546f3a2b1195934d410fc4bde55b` = v0.4.0 + #67/#68/#69）：
+**内核 0.4 与 SAIAI（Antigravity Gateway 模式）**（子模块钉在 AITP `06febcbcd0e5804d967645d673810556f275e305` = v0.5.0 + #70/#71/#72/#73）：
 
 - 产品策略不变：SAIAI 保持 `Cli::Single`、`ServiceTopology::PerEnvironment`、
   `PrivateFiles::Compatible`、`ClaudeRouting::Preserve` 与 `SaiaiGateway`（不启用 AITP `ui`、
@@ -1156,6 +1156,11 @@ AITP 是公开内核（`tools/saiai-cli/kernel/`）自带的通用发行版：
     或拒绝），替换出站 `Authorization` 为 Antigravity Gateway Key；`SaiaiGateway` 在完成设备
     注册后按重写后的目标路径与 Key 签发 `x-saiai-client-proof`（同时剥离客户端伪造的同名请求
     头），首次注册完成前或签名不可用时仍允许无签名转发。
+  - `GET /oauth2/v3/tokeninfo` 与 `GET /v1internal/buildWithGooglePlugins` 在 `EntryPoint::Agy` 下由本地代理直接处理：`tokeninfo` 以恒定时间校验占位 `access_token`（不记录 token）并返回授权的 6 个消费端 scope，`buildWithGooglePlugins` 校验 Bearer 后返回 `200 {}`；其余未知 Cloud Code RPC 仍返回 `501`，遥测主机仍返回 `403`。
+- VS Code 扩展与 Desktop App 集成：
+  - 支持官方 VS Code Antigravity 扩展（`Google.google-antigravity`）：在 `~/.gemini/bin/agy(.exe)` 安装受管 shim（保留/领养并在登出或卸载时恢复原有官方二进制），同步写入 `~/.gemini/jetski-standalone-oauth-token-unified` 及必须为空的 `-session` 文件，并在 VS Code `settings.json` 中写入受管的 `antigravity.releaseBaseUrl` 更新保护（不改动 VS Code `http.proxy`）。
+  - 支持 Antigravity Desktop App：提供 `saiai desktop antigravity`（别名 `saiai desktop agy`）与 `saiai doctor --desktop antigravity`，使用隔离目录 `<SAIAI_HOME>/desktop/antigravity/{home,user-data}`，注入确定性叶证书 SPKI pin、`AGY_CA_CERT` / `NODE_EXTRA_CA_CERTS` / `SSL_CERT_FILE`，并在 Unix 上设置 `SHELL=/bin/sh` 防止 Electron `loginShellEnv` 覆盖。
+  - 官方 `agy` CLI 不存在时，仍允许仅面向 Desktop 的 `init-antigravity` 与 `doctor antigravity`。
 - CLI 与包装脚本边界：
   - 支持 `init-antigravity`、`agy`、`agy status`、`agy logout`（仅停用 Antigravity Gateway
     模式；按独立/混合模式停止或重载服务）、`doctor antigravity`、`uninstall`（移除全部
