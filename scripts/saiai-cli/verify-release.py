@@ -1853,6 +1853,21 @@ KERNEL_SYNTHETIC_CREDENTIALS = {
     ("tools/saiai-cli/kernel/tests/aitp_ui_single.rs", "sk" "-refused-provider"),
     ("tools/saiai-cli/kernel/src/local_secret.rs", "sk" "-ant-api03-MOCK_ONLY"),
     ("tools/saiai-cli/kernel/src/ui/single.rs", "sk" "-secret-value-123"),
+    ("tools/saiai-cli/kernel/src/agy_providers.rs", "sk" "-SUPER-SECRET-AGY-KEY"),
+    ("tools/saiai-cli/kernel/src/grok_gateway.rs", "sk" "-super-secret-value"),
+    ("tools/saiai-cli/kernel/src/local_proxy_agy_gateway_tests.rs", "sk" "-agy-MOCK_A1_1111"),
+    ("tools/saiai-cli/kernel/src/local_proxy_agy_gateway_tests.rs", "sk" "-agy-MOCK_B2_2222"),
+    ("tools/saiai-cli/kernel/src/local_proxy_agy_gateway_tests.rs", "sk" "-agy-MOCK_A2_3333"),
+    ("tools/saiai-cli/kernel/src/local_proxy_grok_tests.rs", "sk" "-grok-hot-key-11111"),
+    ("tools/saiai-cli/kernel/src/local_proxy_grok_tests.rs", "sk" "-grok-hot-key-22222"),
+    ("tools/saiai-cli/kernel/src/local_proxy_ingress_tests.rs", "sk" "-codex-MOCK_A1_1111"),
+    ("tools/saiai-cli/kernel/src/local_proxy_ingress_tests.rs", "sk" "-codex-MOCK_B2_2222"),
+    ("tools/saiai-cli/kernel/src/local_proxy_ingress_tests.rs", "sk" "-codex-MOCK_A2_3333"),
+    ("tools/saiai-cli/kernel/src/local_proxy_ingress_tests.rs", "sk" "-codex-LOCKED_EGRESS_1"),
+    ("tools/saiai-cli/kernel/src/simple_provider_store.rs", "sk" "-SUPER-SECRET-KEY-9999"),
+    ("tools/saiai-cli/kernel/src/ui/api.rs", "sk" "-codex-secret-1234"),
+    ("tools/saiai-cli/kernel/tests/aitp_ui.rs", "sk" "-cx-custom-legacy"),
+    ("tools/saiai-cli/kernel/tests/aitp_ui_single.rs", "sk" "-codex-isolated-b"),
 }
 
 

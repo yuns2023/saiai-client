@@ -1367,30 +1367,30 @@ fn brand_environment_call_sites_are_pinned() {
             "after_initialization",
             &["std::env::var(crate::brand::BRAND.env.skip_start)"],
         ),
-        // Local proxy switches. AITP 0.4: production `run_with_profiles`
-        // calls `State::build_with_agy` directly with `managed = None` (one
-        // service per environment); `State::new` and `State::build` are test
-        // wrappers.
+        // Local proxy switches. AITP 0.5+: production `run_with_profiles`
+        // calls `State::build_with_agy_grok_and_system` directly with
+        // `managed = None` (one service per environment); `State::new`,
+        // `State::build`, and `State::build_with_agy` are test/compat wrappers.
         (
             "run_with_profiles",
             &[
-                "State::build_with_agy( cfg, env, None, &agy_address.into_iter().collect::<Vec<_>>(), agy_init, )?",
+                "State::build_with_agy_grok_and_system( cfg, env, None, &extra_listens, agy_init, grok_init, track_system, )?",
             ],
         ),
         (
-            "State::build_with_agy",
+            "State::build_with_agy_grok_and_system",
             &["env::var(CHATGPT_CHAT_PASSTHROUGH_ENV.get())"],
         ),
         (
-            "State::build_with_agy",
+            "State::build_with_agy_grok_and_system",
             &["env::var(DESKTOP_BROWSER_USE_ENV.get())"],
         ),
         (
-            "State::build_with_agy",
+            "State::build_with_agy_grok_and_system",
             &["env::var(BRAND.env.proxy_verbose)"],
         ),
         (
-            "State::build_with_agy",
+            "State::build_with_agy_grok_and_system",
             &["None => (OpenAITrace::from_env()?, None),"],
         ),
         (
