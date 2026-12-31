@@ -6,6 +6,7 @@ rem A variable named ERRORLEVEL would hide the real exit code of a program.
 set "ERRORLEVEL="
 if /I "%~1"=="uninstall" goto uninstall
 if /I "%~1"=="init-antigravity" if not "%~1"=="init-antigravity" goto usage
+if /I "%~1"=="init-grok" if not "%~1"=="init-grok" goto usage
 if /I "%~1"=="init-codex" if not "%~1"=="init-codex" goto usage
 
 rem Setup prints a short summary; SAIAI_SETUP_VERBOSE=1 shows every step and the
@@ -19,6 +20,7 @@ if "%~2"=="" goto usage
 set "PRODUCT=claude"
 if "%~1"=="init-codex" set "PRODUCT=codex"
 if "%~1"=="init-antigravity" set "PRODUCT=antigravity"
+if "%~1"=="init-grok" set "PRODUCT=grok"
 rem Look at every argument (only to check it; %%* stays as given).
 set "LAST_ARGUMENT="
 :scan_arguments
@@ -156,6 +158,7 @@ rem The arguments always pass on unchanged as %%*.
 if "%VERBOSE%"=="1" goto configure_verbose
 if "%PRODUCT%"=="codex" goto configure_codex
 if "%PRODUCT%"=="antigravity" goto configure_codex
+if "%PRODUCT%"=="grok" goto configure_codex
 "%INSTALL_PATH%" init --brief %*
 set "SAIAI_EXIT=%ERRORLEVEL%"
 goto configured
@@ -168,6 +171,7 @@ goto configured
 :configure_verbose
 if "%PRODUCT%"=="codex" goto configure_codex_verbose
 if "%PRODUCT%"=="antigravity" goto configure_codex_verbose
+if "%PRODUCT%"=="grok" goto configure_codex_verbose
 "%INSTALL_PATH%" init %*
 set "SAIAI_EXIT=%ERRORLEVEL%"
 goto configured
@@ -187,6 +191,7 @@ rem SAIAI_SKIP_START=1 (and only that value) makes saiai init skip the start.
 rem No parenthesized blocks: the install path may contain a parenthesis.
 if "%PRODUCT%"=="codex" goto summary_codex
 if "%PRODUCT%"=="antigravity" goto summary_antigravity
+if "%PRODUCT%"=="grok" goto summary_grok
 if "%SAIAI_SKIP_START%"=="1" goto summary_claude_not_started
 echo Done: Claude Code now goes through the SAIAI local proxy.
 echo Next: run claude
@@ -208,6 +213,18 @@ echo Done: Antigravity is set up for the SAIAI local proxy; setup did not start 
 echo Next: %SAIAI_COMMAND% --environment default start, then run agy (in a new terminal) or %SAIAI_COMMAND% agy
 :summary_antigravity_check
 echo Check: %SAIAI_COMMAND% doctor antigravity    Disable: %SAIAI_COMMAND% agy logout    Remove all: %SAIAI_COMMAND% uninstall
+exit /b 0
+
+:summary_grok
+if "%SAIAI_SKIP_START%"=="1" goto summary_grok_not_started
+echo Done: Grok now goes through the SAIAI local proxy.
+echo Next: run grok (in a new terminal) or %SAIAI_COMMAND% grok
+goto summary_grok_check
+:summary_grok_not_started
+echo Done: Grok is set up for the SAIAI local proxy; setup did not start it.
+echo Next: %SAIAI_COMMAND% --environment default start, then run grok (in a new terminal) or %SAIAI_COMMAND% grok
+:summary_grok_check
+echo Check: %SAIAI_COMMAND% doctor grok    Disable: %SAIAI_COMMAND% grok logout    Remove all: %SAIAI_COMMAND% uninstall
 exit /b 0
 
 :summary_codex
@@ -238,6 +255,7 @@ exit /b 1
 echo Usage: setup.cmd ^<base_url^> ^<api_key^> 1>&2
 echo    or: setup.cmd init-codex ^<base_url^> ^<api_key^> [--websockets] 1>&2
 echo    or: setup.cmd init-antigravity ^<base_url^> ^<api_key^> [--replace] 1>&2
+echo    or: setup.cmd init-grok ^<base_url^> ^<api_key^> [--replace] 1>&2
 echo    or: setup.cmd uninstall [--yes] [--dry-run] [--forget-unknown-environments] 1>&2
 echo Every step is shown with SAIAI_SETUP_VERBOSE=1 set. 1>&2
 exit /b 2

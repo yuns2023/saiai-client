@@ -180,7 +180,7 @@ function Add-SaiaiPath {
 
 # Ensures the managed shims directory is the first entry in this PowerShell
 # session's $env:Path without modifying the persisted User Path (which
-# `saiai init-antigravity` already manages).
+# `saiai init-antigravity` / `saiai init-grok` already manages).
 function Set-SaiaiShimsFirstInSessionPath {
     param([Parameter(Mandatory = $true)][string]$Directory)
 
@@ -213,7 +213,7 @@ function Test-SaiaiDirectoryOverride {
 function Stop-SaiaiForReplacement {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
-        [ValidateSet("claude", "codex", "antigravity")][string]$Product = "claude",
+        [ValidateSet("claude", "codex", "antigravity", "grok")][string]$Product = "claude",
         # The short setup output: the stop's standard output is shown only if
         # it fails (stop starts no proxy, so reading its output cannot wait
         # on a detached worker); standard error always reaches the console.
@@ -224,13 +224,13 @@ function Stop-SaiaiForReplacement {
     if ($LASTEXITCODE -ne 0) { throw "Could not inspect the installed SAIAI client's environment support." }
     $stopOutput = ""
     if ($helpText.Contains("--environment")) {
-        $stopEnvironment = if ($Product -eq "antigravity") { "default" } else { $Product }
+        $stopEnvironment = if ($Product -eq "antigravity" -or $Product -eq "grok") { "default" } else { $Product }
         if (-not $Quiet) { Write-Host "Stopping only the selected SAIAI environment before updating..." -ForegroundColor DarkGray }
         if ($Quiet) { $stopOutput = (& $Path --environment $stopEnvironment stop | Out-String) }
         else { & $Path --environment $stopEnvironment stop | Out-Host }
     }
     else {
-        $preserveLegacy = if ($Product -eq "antigravity") {
+        $preserveLegacy = if ($Product -eq "antigravity" -or $Product -eq "grok") {
             Test-SaiaiDirectoryOverride -Name "SAIAI_HOME" -Default (Join-Path $env:USERPROFILE ".saiai")
         }
         else {
@@ -546,7 +546,7 @@ function Invoke-Saiai {
             $valueNext = ($argument -ieq "--api-key" -or $argument -ieq "--base-url")
         }
     }
-    $usage = "Usage: Invoke-Saiai <base_url> <api_key> [--verbose] OR Invoke-Saiai init-codex <base_url> <api_key> [--websockets] [--verbose] OR Invoke-Saiai init-antigravity <base_url> <api_key> [--replace] [--verbose] OR Invoke-Saiai uninstall [--yes] [--dry-run] [--forget-unknown-environments]"
+    $usage = "Usage: Invoke-Saiai <base_url> <api_key> [--verbose] OR Invoke-Saiai init-codex <base_url> <api_key> [--websockets] [--verbose] OR Invoke-Saiai init-antigravity <base_url> <api_key> [--replace] [--verbose] OR Invoke-Saiai init-grok <base_url> <api_key> [--replace] [--verbose] OR Invoke-Saiai uninstall [--yes] [--dry-run] [--forget-unknown-environments]"
     if ($remaining.Count -ge 1 -and $remaining[0] -ceq "uninstall") {
         # Uninstall has no verbose mode (it always shows everything).
         if ([bool]$PSBoundParameters["Verbose"] -or $verboseArgument) {
@@ -558,6 +558,7 @@ function Invoke-Saiai {
     }
     if ($remaining.Count -ge 1 -and (
         ($remaining[0] -ieq "init-antigravity" -and $remaining[0] -cne "init-antigravity") -or
+        ($remaining[0] -ieq "init-grok" -and $remaining[0] -cne "init-grok") -or
         ($remaining[0] -ieq "init-codex" -and $remaining[0] -cne "init-codex")
     )) {
         [Console]::Error.WriteLine($usage)
@@ -571,7 +572,7 @@ function Invoke-Saiai {
     }
     if (-not (Test-SaiaiInstallDirectory)) { return Complete-SaiaiCommand 2 }
     $quiet = -not $verbose
-    $product = if ($provided[0] -ceq "init-codex") { "codex" } elseif ($provided[0] -ceq "init-antigravity") { "antigravity" } else { "claude" }
+    $product = if ($provided[0] -ceq "init-codex") { "codex" } elseif ($provided[0] -ceq "init-antigravity") { "antigravity" } elseif ($provided[0] -ceq "init-grok") { "grok" } else { "claude" }
     $temporary = Join-Path ([System.IO.Path]::GetTempPath()) ("saiai-install-" + [guid]::NewGuid().ToString("N"))
 
     try {
@@ -660,7 +661,7 @@ function Invoke-Saiai {
         # --brief goes right after the subcommand: after the user's arguments
         # it could be taken as the value of a trailing --api-key or --base-url.
         try {
-            if ($product -eq "codex" -or $product -eq "antigravity") {
+            if ($product -eq "codex" -or $product -eq "antigravity" -or $product -eq "grok") {
                 $subArgs = @($provided | Select-Object -Skip 1)
                 $nativeArguments = if ($quiet) { @($provided[0], "--brief") + $subArgs } else { @($provided[0]) + $subArgs }
                 $exitCode = Invoke-SaiaiNative -Path $installPath -Arguments $nativeArguments
@@ -674,7 +675,7 @@ function Invoke-Saiai {
             $env:SAIAI_BINARY_UPDATED = $previousBinaryUpdated
         }
         $shimsReadyInSession = $false
-        if ($product -eq "antigravity" -and $exitCode -eq 0) {
+        if (($product -eq "antigravity" -or $product -eq "grok") -and $exitCode -eq 0) {
             try {
                 $saiaiHomeRaw = [Environment]::GetEnvironmentVariable("SAIAI_HOME", "Process")
                 $shimsDir = $null
@@ -720,11 +721,11 @@ function Invoke-Saiai {
 # -NewTerminal: this script ran as its own process (powershell -File) and
 # put the install directory on PATH just now; the console that started it
 # finds saiai only in a new terminal. (Piped into iex, this session has it.)
-# -ShimsReadyInSession: for Antigravity in an iex session, the managed shims
-# directory exists and has been placed first on this session's $env:Path.
+# -ShimsReadyInSession: for Antigravity or Grok in an iex session, the managed
+# shims directory exists and has been placed first on this session's $env:Path.
 function Write-SaiaiSummary {
     param(
-        [ValidateSet("claude", "codex", "antigravity")][string]$Product,
+        [ValidateSet("claude", "codex", "antigravity", "grok")][string]$Product,
         [string]$Command = "saiai",
         [switch]$NewTerminal,
         [switch]$ShimsReadyInSession
@@ -746,6 +747,22 @@ function Write-SaiaiSummary {
             else { Write-Host "Next: run agy (in a new terminal) or $Command agy" }
         }
         Write-Host "Check: $Command doctor antigravity    Disable: $Command agy logout    Remove all: $Command uninstall$later"
+        return
+    }
+    if ($Product -eq "grok") {
+        if ($skipped) {
+            Write-Host "Done: Grok is set up for the SAIAI local proxy; setup did not start it."
+            if ($NewTerminal) { Write-Host "Next: $Command --environment default start, then run grok or $Command grok  (in a new terminal)" }
+            elseif ($ShimsReadyInSession) { Write-Host "Next: $Command --environment default start, then run grok (or $Command grok)" }
+            else { Write-Host "Next: $Command --environment default start, then run grok (in a new terminal) or $Command grok" }
+        }
+        else {
+            Write-Host "Done: Grok now goes through the SAIAI local proxy."
+            if ($NewTerminal) { Write-Host "Next: run grok or $Command grok  (in a new terminal)" }
+            elseif ($ShimsReadyInSession) { Write-Host "Next: run grok (or $Command grok)" }
+            else { Write-Host "Next: run grok (in a new terminal) or $Command grok" }
+        }
+        Write-Host "Check: $Command doctor grok    Disable: $Command grok logout    Remove all: $Command uninstall$later"
         return
     }
     if ($Product -eq "codex") {

@@ -345,7 +345,34 @@ class Program {
         $agyCmdBare = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, "init-antigravity") -TimeoutMilliseconds 60000
         Assert-Saiai ($agyCmdBare.ExitCode -eq 2 -and $agyCmdBare.Output.Contains("Usage:")) "CMD bare init-antigravity was not refused: $($agyCmdBare.Output)"
 
-        foreach ($mixedSub in @("Init-Antigravity", "Init-Codex")) {
+        $grokKeySpecial = "TEST_ONLY_GROK_CMD_KEY==, WITH SPACE"
+        $grokCmdShort = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, "init-grok", "https://output.example.test", $grokKeySpecial, "--replace") -TimeoutMilliseconds 60000
+        Assert-Saiai ($grokCmdShort.ExitCode -eq 0) "CMD init-grok failed: $($grokCmdShort.Output)"
+        $grokRecorded = @([IO.File]::ReadAllLines($agyCmdArgsLog))
+        Assert-Saiai (($grokRecorded -join "|") -ceq "init-grok|https://output.example.test|$grokKeySpecial|--replace|--brief") "CMD init-grok changed arguments: $($grokRecorded -join '|')"
+        Assert-Saiai ($grokCmdShort.Output.Contains("Done: Grok is set up for the SAIAI local proxy; setup did not start it.") -and $grokCmdShort.Output.Contains("doctor grok") -and $grokCmdShort.Output.Contains("grok logout") -and $grokCmdShort.Output.Contains("uninstall") -and -not $grokCmdShort.Output.Contains("AGY_STUB_INFO") -and -not $grokCmdShort.Output.Contains($grokKeySpecial)) "CMD init-grok short output differs: $($grokCmdShort.Output)"
+
+        $env:SAIAI_SETUP_VERBOSE = "1"
+        try {
+            $grokCmdVerbose = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, "init-grok", "https://output.example.test", $grokKeySpecial) -TimeoutMilliseconds 60000
+        }
+        finally {
+            Remove-Item Env:SAIAI_SETUP_VERBOSE
+        }
+        Assert-Saiai ($grokCmdVerbose.ExitCode -eq 0 -and $grokCmdVerbose.Output.Contains("AGY_STUB_INFO") -and -not $grokCmdVerbose.Output.Contains("Done:")) "CMD init-grok verbose output differs: $($grokCmdVerbose.Output)"
+
+        $grokCmdVerboseArg = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, "init-grok", "https://output.example.test", "TEST_ONLY_GROK_KEY", "--verbose") -TimeoutMilliseconds 60000
+        Assert-Saiai ($grokCmdVerboseArg.ExitCode -eq 2) "CMD init-grok did not refuse --verbose: $($grokCmdVerboseArg.Output)"
+
+        foreach ($dangling in @("--api-key", "--base-url")) {
+            $grokCmdDangling = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, "init-grok", "https://output.example.test", $dangling) -TimeoutMilliseconds 60000
+            Assert-Saiai ($grokCmdDangling.ExitCode -eq 2 -and $grokCmdDangling.Output.Contains("Usage:")) "CMD init-grok did not refuse dangling ${dangling}: $($grokCmdDangling.Output)"
+        }
+
+        $grokCmdBare = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, "init-grok") -TimeoutMilliseconds 60000
+        Assert-Saiai ($grokCmdBare.ExitCode -eq 2 -and $grokCmdBare.Output.Contains("Usage:")) "CMD bare init-grok was not refused: $($grokCmdBare.Output)"
+
+        foreach ($mixedSub in @("Init-Antigravity", "Init-Grok", "Init-Codex")) {
             Remove-Item -LiteralPath $agyCmdArgsLog -Force -ErrorAction SilentlyContinue
             $mixedCanary = "TEST_ONLY_CMD_CANARY_$mixedSub"
             $cmdMixed = Invoke-SaiaiProcess -Path $commandShell -Arguments @("/d", "/c", $setupCommand, $mixedSub, "https://output.example.test", $mixedCanary) -TimeoutMilliseconds 60000

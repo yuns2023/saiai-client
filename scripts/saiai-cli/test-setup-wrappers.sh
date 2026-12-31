@@ -372,9 +372,96 @@ test ! -e "${invoked}"
 test "$(wc -l <"${curl_log}")" -eq "${curl_before}"
 grep -Fq 'Usage:' "${output}"
 
-# Mixed-case init-antigravity and init-codex are refused immediately before curl/binary
+# Grok Gateway mode: exact lowercase subcommand, --brief after subcommand,
+# no secret leakage, no saved-config reuse, and mixed-case guard.
+manifest_before="$(grep -Fc '/manifest.json' "${curl_log}")"
+grok_key="TEST_ONLY_GROK_KEY_WITH_'_AND_SPACE"
+run_setup init-grok "https://gateway.example.test" "${grok_key}" --replace
+mapfile -t grok_invocation <"${invoked}"
+test "${grok_invocation[0]}" = "UPDATED=0"
+test "${grok_invocation[1]}" = "CALL"
+test "${grok_invocation[2]}" = "init-grok"
+test "${grok_invocation[3]}" = "--brief"
+test "${grok_invocation[4]}" = "https://gateway.example.test"
+test "${grok_invocation[5]}" = "${grok_key}"
+test "${grok_invocation[6]}" = "--replace"
+test "${#grok_invocation[@]}" -eq 7
+if grep -Fq "${grok_key}" "${output}"; then
+  echo "wrapper printed the Grok API key" >&2
+  exit 1
+fi
+expected_output="$(printf '%s\n' \
+  "Add ${install_dir} to PATH when you want to run saiai directly." \
+  "TEST_WARNING_LINE" \
+  "Done: Grok now goes through the SAIAI local proxy." \
+  "Next: run grok (in a new terminal) or ${install_dir}/saiai grok" \
+  "Check: ${install_dir}/saiai doctor grok    Disable: ${install_dir}/saiai grok logout    Remove all: ${install_dir}/saiai uninstall")"
+if [ "$(cat "${output}")" != "${expected_output}" ]; then
+  echo "unexpected default Grok setup output:" >&2
+  cat "${output}" >&2
+  exit 1
+fi
+
+run_setup init-grok "https://gateway.example.test" "${grok_key}" --verbose
+mapfile -t grok_verbose_invocation <"${invoked}"
+test "${grok_verbose_invocation[2]}" = "init-grok"
+test "${grok_verbose_invocation[3]}" = "https://gateway.example.test"
+test "${grok_verbose_invocation[4]}" = "${grok_key}"
+test "${#grok_verbose_invocation[@]}" -eq 5
+grep -Fxq 'TEST_INFO_LINE configured' "${output}"
+if grep -Fq 'Done:' "${output}"; then
+  echo "--verbose Grok setup printed the short summary" >&2
+  exit 1
+fi
+
+SAIAI_SETUP_VERBOSE=1 run_setup init-grok "https://gateway.example.test" "${grok_key}"
+mapfile -t grok_env_verbose <"${invoked}"
+test "${grok_env_verbose[2]}" = "init-grok"
+test "${grok_env_verbose[3]}" = "https://gateway.example.test"
+grep -Fxq 'Checking SAIAI client release metadata...' "${output}"
+
+SAIAI_SKIP_START=1 SAIAI_TEST_PATH="${install_dir}:${fake_bin}:${PATH}" \
+  run_setup init-grok "https://gateway.example.test" "${grok_key}"
+expected_output="$(printf '%s\n' \
+  "TEST_WARNING_LINE" \
+  "Done: Grok is set up for the SAIAI local proxy; setup did not start it." \
+  "Next: saiai --environment default start, then run grok (in a new terminal) or saiai grok" \
+  "Check: saiai doctor grok    Disable: saiai grok logout    Remove all: saiai uninstall")"
+if [ "$(cat "${output}")" != "${expected_output}" ]; then
+  echo "unexpected SAIAI_SKIP_START=1 Grok setup output:" >&2
+  cat "${output}" >&2
+  exit 1
+fi
+
+run_setup init-grok --api-key="${grok_key}" --base-url "https://gateway.example.test"
+mapfile -t grok_named <"${invoked}"
+test "${grok_named[*]:2}" = "init-grok --brief --api-key=${grok_key} --base-url https://gateway.example.test"
+run_setup init-grok --base-url="https://gateway.example.test" --api-key "${grok_key}"
+mapfile -t grok_named <"${invoked}"
+test "${grok_named[*]:2}" = "init-grok --brief --base-url=https://gateway.example.test --api-key ${grok_key}"
+
+for opt in --api-key --base-url; do
+  set +e; run_setup init-grok "https://gateway.example.test" "${opt}"; dangling_status=$?; set -e
+  test "${dangling_status}" -eq 1
+  grep -Fxq "Error: Missing value for ${opt}" "${output}"
+  if grep -Fq 'Done:' "${output}"; then
+    echo "init-grok with dangling ${opt} printed Done:" >&2
+    exit 1
+  fi
+done
+test "$(grep -Fc '/manifest.json' "${curl_log}")" -eq "$((manifest_before + 8))"
+test "$(grep -Fc '/saiai-linux-x86_64' "${curl_log}")" -eq 1
+
+curl_before="$(wc -l <"${curl_log}")"
+set +e; run_setup init-grok; grok_bare_status=$?; set -e
+test "${grok_bare_status}" -eq 2
+test ! -e "${invoked}"
+test "$(wc -l <"${curl_log}")" -eq "${curl_before}"
+grep -Fq 'Usage:' "${output}"
+
+# Mixed-case init-antigravity, init-grok, and init-codex are refused immediately before curl/binary
 # (including with leading or trailing --verbose) without echoing secrets.
-for mixed in Init-Antigravity INIT-ANTIGRAVITY init-Antigravity Init-Codex INIT-CODEX init-Codex; do
+for mixed in Init-Antigravity INIT-ANTIGRAVITY init-Antigravity Init-Grok INIT-GROK init-Grok Init-Codex INIT-CODEX init-Codex; do
   for mode in plain leading_verbose trailing_verbose; do
     canary="TEST_ONLY_CANARY_MIXED_${mixed}_${mode}"
     curl_before="$(wc -l <"${curl_log}")"

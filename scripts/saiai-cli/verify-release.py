@@ -650,7 +650,7 @@ def verify_manifest_and_wrappers() -> None:
     require(
         'init-antigravity' in powershell
         and '$remaining[0] -cne "init-antigravity"' in powershell
-        and '[ValidateSet("claude", "codex", "antigravity")]' in powershell,
+        and '[ValidateSet("claude", "codex", "antigravity", "grok")]' in powershell,
         "PowerShell wrapper does not support init-antigravity with mixed-case guard",
     )
     require(
@@ -658,6 +658,24 @@ def verify_manifest_and_wrappers() -> None:
         and 'if /I "%~1"=="init-antigravity" if not "%~1"=="init-antigravity" goto usage' in command
         and 'set "PRODUCT=antigravity"' in command,
         "CMD wrapper does not support init-antigravity with mixed-case guard",
+    )
+    require(
+        'init-grok' in shell
+        and '!= "init-grok"' in shell
+        and '"${product}" = grok' in shell,
+        "Unix wrapper does not support init-grok with mixed-case guard",
+    )
+    require(
+        'init-grok' in powershell
+        and '$remaining[0] -cne "init-grok"' in powershell
+        and '[ValidateSet("claude", "codex", "antigravity", "grok")]' in powershell,
+        "PowerShell wrapper does not support init-grok with mixed-case guard",
+    )
+    require(
+        'init-grok' in command
+        and 'if /I "%~1"=="init-grok" if not "%~1"=="init-grok" goto usage' in command
+        and 'set "PRODUCT=grok"' in command,
+        "CMD wrapper does not support init-grok with mixed-case guard",
     )
     windows_release = text("scripts/saiai-cli/test-windows-release.ps1")
     require(
