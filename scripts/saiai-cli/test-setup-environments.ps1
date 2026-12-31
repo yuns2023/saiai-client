@@ -61,6 +61,18 @@ exit /b 0
     try { Stop-SaiaiForReplacement -Path $legacy -Product antigravity } catch { $emptyHomeRejected = $_.Exception.Message.Contains('SAIAI_HOME is empty') }
     if (-not $emptyHomeRejected) { throw 'legacy antigravity wrapper did not reject whitespace SAIAI_HOME' }
     $env:SAIAI_HOME = Join-Path $env:USERPROFILE '.saiai'
+
+    # Grok Stop-SaiaiForReplacement routing (modern -> default; legacy ignores CLAUDE_CONFIG_DIR/CODEX_HOME and honors SAIAI_HOME).
+    Stop-SaiaiForReplacement -Path $modern -Product grok
+    if ([IO.File]::ReadAllText($env:SAIAI_WRAPPER_CALLS).Trim() -cne '--environment default stop') { throw 'modern grok wrapper did not stop default environment' }
+    Remove-Item $env:SAIAI_WRAPPER_CALLS
+    Stop-SaiaiForReplacement -Path $legacy -Product grok
+    if ([IO.File]::ReadAllText($env:SAIAI_WRAPPER_CALLS).Trim() -cne 'stop') { throw 'legacy grok wrapper with default SAIAI_HOME did not stop' }
+    Remove-Item $env:SAIAI_WRAPPER_CALLS
+    $env:SAIAI_HOME = Join-Path $temporary 'separate-root'
+    Stop-SaiaiForReplacement -Path $legacy -Product grok
+    if (Test-Path $env:SAIAI_WRAPPER_CALLS) { throw 'legacy grok wrapper with custom SAIAI_HOME stopped legacy proxy' }
+    $env:SAIAI_HOME = Join-Path $env:USERPROFILE '.saiai'
     Write-Host 'Windows wrapper environment routing passed; no real service or network operations'
 
     # Short and --verbose setup output, in child processes whose console
@@ -406,7 +418,56 @@ exit 0
     if (Test-Path $calls) { Remove-Item $calls }
     $agyBare = Invoke-WrapperChild "exit (Invoke-Saiai init-antigravity)" $setupEnvironment
     if ($agyBare.ExitCode -ne 2 -or -not $agyBare.Error.Contains('Usage: Invoke-Saiai') -or (Test-Path $calls)) { throw "bare init-antigravity was not refused with exit 2: $($agyBare.ExitCode) $($agyBare.Error)" }
-    foreach ($mixed in @('Init-Antigravity', 'INIT-ANTIGRAVITY', 'Init-Codex', 'INIT-CODEX')) {
+
+    # Grok Gateway mode: exact argv, summary, verbose, skip-start, shims session PATH promotion, bare and mixed-case refusals.
+    $grok = Invoke-WrapperChild "exit (Invoke-Saiai init-grok 'https://gateway.example.test' 'TEST_ONLY_GROK_KEY' --replace)" $setupEnvironment
+    if ($grok.ExitCode -ne 0) { throw "default Grok setup failed: $($grok.Output) $($grok.Error)" }
+    Assert-Lines @([IO.File]::ReadAllLines($calls)) @('init-grok', '--brief', 'https://gateway.example.test', 'TEST_ONLY_GROK_KEY', '--replace') 'default Grok setup arguments differ'
+    Assert-Lines (Get-Lines $grok.Output) @(
+        'NATIVE_INFO_LINE',
+        'Done: Grok now goes through the SAIAI local proxy.',
+        'Next: run grok (in a new terminal) or saiai grok',
+        'Check: saiai doctor grok    Disable: saiai grok logout    Remove all: saiai uninstall'
+    ) 'unexpected default Grok setup output'
+    if ($grok.Error -or $grok.Output.Contains('TEST_ONLY_GROK_KEY')) { throw "default Grok setup leaked error or key: $($grok.Error)" }
+
+    $grokVerbose = Invoke-WrapperChild "exit (Invoke-Saiai init-grok 'https://gateway.example.test' 'TEST_ONLY_GROK_KEY' --verbose)" $setupEnvironment
+    if ($grokVerbose.ExitCode -ne 0) { throw "verbose Grok setup failed: $($grokVerbose.Output) $($grokVerbose.Error)" }
+    Assert-Lines @([IO.File]::ReadAllLines($calls)) @('init-grok', 'https://gateway.example.test', 'TEST_ONLY_GROK_KEY') 'verbose Grok setup arguments differ'
+    if ($grokVerbose.Output.Contains('Done:')) { throw 'verbose Grok setup printed short summary' }
+
+    $grokSkipped = Invoke-WrapperChild "exit (Invoke-Saiai init-grok 'https://gateway.example.test' 'TEST_ONLY_GROK_KEY')" $agyNotStarted
+    Assert-Lines (Get-Lines $grokSkipped.Output) @(
+        'NATIVE_INFO_LINE',
+        'Done: Grok is set up for the SAIAI local proxy; setup did not start it.',
+        'Next: saiai --environment default start, then run grok (in a new terminal) or saiai grok',
+        'Check: saiai doctor grok    Disable: saiai grok logout    Remove all: saiai uninstall'
+    ) 'unexpected SAIAI_SKIP_START=1 Grok output'
+
+    $grokPromotedBody = @"
+`$env:Path = '$escapedOther;$escapedThird;' + `$env:Path
+`$code = Invoke-Saiai init-grok 'https://gateway.example.test' 'TEST_ONLY_GROK_KEY'
+if (`$code) { exit `$code }
+`$parts = @(([string]`$env:Path).Split(';') | Where-Object { -not [string]::IsNullOrWhiteSpace(`$_) })
+if (`$parts.Count -eq 0 -or -not [string]::Equals(`$parts[0].TrimEnd('\'), '$escapedShims', [StringComparison]::OrdinalIgnoreCase)) {
+    throw "grok shims not first on session PATH: `$env:Path"
+}
+exit 0
+"@
+    $grokPromoted = Invoke-WrapperChild $grokPromotedBody $agyShimsEnv
+    if ($grokPromoted.ExitCode -ne 0) { throw "Grok session PATH promotion failed: $($grokPromoted.Output) $($grokPromoted.Error)" }
+    Assert-Lines (Get-Lines $grokPromoted.Output) @(
+        'NATIVE_INFO_LINE',
+        'Done: Grok now goes through the SAIAI local proxy.',
+        'Next: run grok (or saiai grok)',
+        'Check: saiai doctor grok    Disable: saiai grok logout    Remove all: saiai uninstall'
+    ) 'unexpected promoted Grok setup output'
+
+    if (Test-Path $calls) { Remove-Item $calls }
+    $grokBare = Invoke-WrapperChild "exit (Invoke-Saiai init-grok)" $setupEnvironment
+    if ($grokBare.ExitCode -ne 2 -or -not $grokBare.Error.Contains('Usage: Invoke-Saiai') -or (Test-Path $calls)) { throw "bare init-grok was not refused with exit 2: $($grokBare.ExitCode) $($grokBare.Error)" }
+
+    foreach ($mixed in @('Init-Antigravity', 'INIT-ANTIGRAVITY', 'Init-Grok', 'INIT-GROK', 'Init-Codex', 'INIT-CODEX')) {
         $canary = "TEST_ONLY_CANARY_$mixed"
         $mixedResult = Invoke-WrapperChild "exit (Invoke-Saiai $mixed 'https://gateway.example.test' '$canary')" $setupEnvironment
         if ($mixedResult.ExitCode -ne 2 -or -not $mixedResult.Error.Contains('Usage: Invoke-Saiai') -or (Test-Path $calls)) { throw "mixed-case $mixed was not refused with exit 2: $($mixedResult.ExitCode) $($mixedResult.Error)" }
